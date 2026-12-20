@@ -119,6 +119,13 @@ describe("duplicates", () => {
     expect(rowsFor([found(1, "7"), unsure, found(5, "7")], "all").map((r) => r.message)).toEqual([1, 3]);
   });
 
+  it("puts the very same Telegram file on one card even with versions about as like it", () => {
+    const unsure = (message: number, file: string) =>
+      ({ ...found(message, "7"), file, matches: [{ ...found(message, "7").matches[0], close_versions: true }] });
+    const others = copies([unsure(1, "photo:a"), unsure(2, "photo:a"), unsure(3, "photo:b"), found(4, "7")]);
+    expect([others.get(1), others.get(3), others.get(4)]).toEqual([[2], [], []]);
+  });
+
   it("says whether another message on the card holds the same file, a look-alike, or another picture", () => {
     const first = row(1, 1);
     const forwarded = { ...row(2, 2), duplicate: { of: 1, same: true } };

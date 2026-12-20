@@ -330,19 +330,31 @@ impl<'a> Lookup<'a> {
 
     async fn search_video(&mut self, still: &[u8]) -> Result<()> {
         if self.still_is_frame {
-            self.search(still, true).await?;
+            // no preview from Telegram: the frame inside the video stands in for it, after the first frame
+            let first = match self.item.message() {
+                Some(message) => self.services.telegram.first_and_inside(message).await?.0,
+                None => None,
+            };
+            if !self.search_first_frame(first).await? {
+                self.search(still, true).await?;
+            }
             return Ok(());
         }
-        // SauceNAO's daily searches go to one picture of a video, not two: the preview only goes to Fluffle.
-        if self.search_with(still, false, false).await? {
+        // SauceNAO's daily searches go to one picture of a video, not two: the preview only goes to Fluffle. A preview
+        // of almost one color, such as a white first frame, matches anything: a frame inside the video goes instead.
+        let blank = pictures::nearly_blank_later(still.to_vec()).await;
+        if !blank && self.search_with(still, false, false).await? {
             return Ok(());
         }
         // The preview is often a title card or a blurred first frame; a frame inside the video is likelier to
         // look like the post's own preview, and another one is tried on each Check again.
-        let frame = match self.item.message() {
-            Some(message) => self.services.telegram.video_frame(message).await?,
-            None => None,
+        let (first, frame) = match self.item.message() {
+            Some(message) => self.services.telegram.first_and_inside(message).await?,
+            None => (None, None),
         };
+        if self.search_first_frame(first).await? {
+            return Ok(());
+        }
         match frame {
             Some(frame) => {
                 self.search(&frame, true).await?;
@@ -355,6 +367,16 @@ impl<'a> Lookup<'a> {
         Ok(())
     }
 
+    /// A GIF's first frame is usually the picture e621 shows for it, so Fluffle knows it: searched like Telegram's
+    /// preview, without SauceNAO, unless it is almost one color. True when it led to a match.
+    async fn search_first_frame(&mut self, first: Option<Vec<u8>>) -> Result<bool> {
+        let Some(first) = first else { return Ok(false) };
+        if pictures::nearly_blank_later(first.clone()).await {
+            return Ok(false);
+        }
+        self.search_with(&first, false, false).await
+    }
+
     /// Searches one image; true when it led to a match. A miss is only counted when it is the `last` try.
     async fn search(&mut self, image: &[u8], last: bool) -> Result<bool> {
         self.search_with(image, last, true).await
@@ -364,14 +386,20 @@ impl<'a> Lookup<'a> {
     async fn search_with(&mut self, image: &[u8], last: bool, sauce: bool) -> Result<bool> {
         let small = pictures::preview_later(image.to_vec(), PREVIEW_SIDE, Kind::Png).await?;
         let sauce = sauce.then_some(&self.services.sauce);
-        let (found, near, elsewhere) = searches::find_post(&self.services.http, &self.services.fluffle, sauce, &small).await?;
+        let (found, near, elsewhere) = searches::find_post(&self.services.http, &self.services.fluffle, Some(&self.services.e621), sauce, &small).await?;
         if let Some(mut found) = found {
-            if found.site.is_none() {
-                if self.item.message().is_some_and(Message::is_moving) {
-                    self.check_video(&mut found).await;
-                } else {
-                    self.check_version(image, &mut found).await;
+            if pictures::nearly_blank_later(image.to_vec()).await {
+                // even an "exact" match of a picture of almost one color can be any post
+                found.trusted = false;
+                let note = "the picture searched is almost one color, so the match can be any post: check it";
+                if !self.notes.iter().any(|known| known == note) {
+                    self.notes.push(note.into());
                 }
+            } else if found.site.is_none() && !self.item.message().is_some_and(Message::is_moving) {
+                self.check_version(image, &mut found).await;
+            }
+            if found.site.is_none() && self.item.message().is_some_and(Message::is_moving) {
+                self.check_video(&mut found).await;
             }
             self.matches.push(found);
             return Ok(true);
@@ -448,7 +476,7 @@ impl<'a> Lookup<'a> {
             }
             Pick::Unsure => {
                 self.notes.push(match fit.fails() {
-                    true if !fit.moving => "e621's post is a still picture, not a video: check it is the right one".into(),
+                    true if !fit.moving => "e621's post is a still picture, not a video: check it is the right one. Favorited, it stays in Telegram, as the animation isn't saved".into(),
                     true => "e621's post lasts or is shaped otherwise than your video: check it is the right one".to_owned(),
                     false => "e621 has other versions of this video very like yours: check this is the right one".to_owned(),
                 });

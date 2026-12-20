@@ -111,15 +111,17 @@ impl AutoRule {
 
     /// Whether every picture of a message is in your favorites (or skipped, when `skips`), so its Telegram copy is
     /// no longer needed. A match you said isn't your picture never is: your picture isn't in your favorites then. Nor
-    /// is one unconfirmed() alone: you haven't said yet that it is your picture.
+    /// is one unconfirmed() alone: you haven't said yet that it is your picture. Nor a still picture of an animation
+    /// (`Match::still`): the animation itself isn't saved, unless you skipped it.
     pub fn done_with(&self, matches: &[Match], missed: i64, skips: bool) -> bool {
         use MatchState::*;
         let finished: &[MatchState] = if skips { &[Favorited, Already, Skipped] } else { &[Favorited, Already] };
         if matches.iter().any(|found| found.wrong == Some(true)) {
             return false;
         }
+        let saves = |found: &Match| !found.still() || found.state == Some(Skipped);
         missed == 0
-            && matches.iter().any(|found| is_finished(found, finished) && !self.unconfirmed(found))
+            && matches.iter().any(|found| is_finished(found, finished) && !self.unconfirmed(found) && saves(found))
             && matches.iter().all(|found| self.settled(found, matches, finished))
     }
 
@@ -248,6 +250,17 @@ mod tests {
         assert!(!rule.done_with(&[], 0, true));
         assert!(rule.done_with(&[e621, gone.clone()], 0, true)); // deleted from FA: nothing left to favorite
         assert!(!rule.done_with(&[gone], 0, true)); // nothing was favorited at all
+    }
+
+    #[test]
+    fn a_still_picture_of_an_animation_keeps_its_message_unless_skipped() {
+        use MatchState::*;
+        let rule = AutoRule::default();
+        let fit = crate::types::Fit { moving: false, ..Default::default() };
+        let still = |state| Match { fit: Some(fit.clone()), mine: Some(true), ..found("7", Via::Fluffle, 0.99, state) };
+        assert!(!rule.done_with(&[still(Favorited)], 0, true));
+        assert!(!rule.done_with(&[still(Already)], 0, true));
+        assert!(rule.done_with(&[still(Skipped)], 0, true));
     }
 
     #[test]

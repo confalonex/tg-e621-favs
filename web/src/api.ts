@@ -6,7 +6,7 @@ export type Outcome = MatchState | "no_match" | "failed" | "twitter" | "download
 export interface Match {
   post: string;
   /** "chosen": you picked this version with Find the right version. */
-  via: "fluffle" | "saucenao" | "link" | "chosen";
+  via: "fluffle" | "saucenao" | "e621" | "link" | "chosen";
   /** Fluffle: 0 to 1, higher is closer to a copy. SauceNAO: similarity in percent. Links: null. */
   score: number | null;
   /** False for a probable match that a person should check before favoriting. */
@@ -95,6 +95,8 @@ export interface Row {
   moving?: boolean;
   /** How many seconds a video or GIF lasts, when Telegram said. */
   seconds?: number;
+  /** Telegram's number for the picture, the same in every message that holds the very same file. */
+  file?: string;
 }
 
 /** Whether a card is a video or GIF: only a frame of it is searched and kept. */
@@ -318,8 +320,8 @@ export const e621First = (matches: Match[]): Match[] =>
 function findOf(row: Row): string {
   const main = e621First(row.matches)[0];
   // A copy you said isn't the same picture is a card of its own, as the program's copies() has it.
-  // A picture with other versions of its drawing about as like it is never a copy of another card's picture.
-  if (main?.close_versions) return `message:${row.message}`;
+  // A picture with other versions of its drawing about as like it is a copy only of the very same Telegram file.
+  if (main?.close_versions) return row.file ? `file:${row.file}:${main.post}${main.wrong ? ":wrong" : ""}` : `message:${row.message}`;
   if (main) return `${main.site ?? "e621"}:${main.post}${main.wrong ? ":wrong" : ""}`;
   return row.tweets?.[0]?.url ?? `message:${row.message}`;
 }

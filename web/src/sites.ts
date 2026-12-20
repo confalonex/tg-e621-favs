@@ -11,6 +11,7 @@ export function how(match: Match): string {
   if (match.via === "chosen") return "You picked this version";
   const probable = match.trusted ? "" : "Probable, check it · ";
   if (match.via === "fluffle") return `${probable}Fluffle, ${percent(match.score ?? 0)}% similar`;
+  if (match.via === "e621") return `${probable}e621 search, ${percent(match.score ?? 0)}% similar`;
   return `${probable}SauceNAO, ${percent((match.score ?? 0) / 100)}% similar`;
 }
 

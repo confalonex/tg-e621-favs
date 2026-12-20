@@ -271,6 +271,9 @@ impl Board {
         if let (Some(wrong), Some(post)) = (line.get("wrong").and_then(Value::as_bool), line.get("post").and_then(Value::as_str)) {
             let site = line.get("site").and_then(Value::as_str).map(str::to_owned);
             self.set_wrong(message, post, &site, wrong);
+        } else if let (Some(Value::Null), Some(post)) = (line.get("wrong"), line.get("post").and_then(Value::as_str)) {
+            let site = line.get("site").and_then(Value::as_str).map(str::to_owned);
+            self.set_unjudged(message, post, &site);
         } else if let (Some(url), Some(like)) = (line.get("tweet").and_then(Value::as_str), line.get("like")) {
             if let Ok(like) = serde_json::from_value::<LikeState>(like.clone()) {
                 self.set_like(message, url, like);
@@ -477,6 +480,26 @@ impl Board {
     /// `only` (a copy taken out of its card). One that isn't never counts as in your favorites: it isn't favorited by
     /// itself and its message stays in Telegram. One that is counts even below the automatic rule's similarity, so once
     /// in your favorites its message can go.
+    /// Forgets that you said the match is or isn't your picture, on every message of the card: it waits for Add or Skip
+    /// again, as when it was found.
+    pub fn record_unjudged(&mut self, message: i64, post: &str, site: &Option<String>) {
+        let messages = self.copies(message, post, site.as_deref());
+        self.save(messages.iter().map(|number| serde_json::json!({"message": number, "post": post, "site": site, "wrong": null})).collect::<Vec<_>>());
+        for number in messages {
+            self.set_unjudged(number, post, site);
+        }
+    }
+
+    fn set_unjudged(&mut self, message: i64, post: &str, site: &Option<String>) {
+        lock(&self.choices.wrong).remove(&(message, site.clone(), post.to_owned()));
+        let Some(row) = self.rows.get_mut(&message) else { return };
+        for found in row.matches.iter_mut().filter(|found| found.post == post && found.site == *site) {
+            found.wrong = None;
+            found.mine = None;
+        }
+        self.refresh(message);
+    }
+
     pub fn record_wrong(&mut self, message: i64, post: &str, site: &Option<String>, wrong: bool, only: bool) {
         let messages = if only { vec![message] } else { self.copies(message, post, site.as_deref()) };
         self.save(messages.iter().map(|number| serde_json::json!({"message": number, "post": post, "site": site, "wrong": wrong})).collect::<Vec<_>>());
@@ -515,11 +538,13 @@ impl Board {
     }
 
     /// Makes `post`, a version you picked, the card's only match, and keeps the card so in results.jsonl.
-    pub fn record_version(&mut self, message: i64, post: &str) {
+    /// `still`: the message is a video or GIF and the version is a still picture, so the message stays in Telegram.
+    pub fn record_version(&mut self, message: i64, post: &str, still: bool) {
         let Some(mut row) = self.rows.get(&message).cloned() else { return };
         let mut chosen = crate::searches::new_match(post.to_owned(), Via::Chosen, 0.0, true, None);
         chosen.score = None;
         chosen.mine = Some(true);
+        chosen.fit = still.then(|| crate::types::Fit { moving: false, ..Default::default() });
         row.matches = vec![chosen];
         row.closest = None;
         self.put(&mut row, true);
@@ -537,19 +562,20 @@ impl Board {
 
     /// The messages the page shows as one card with this one, this one included: they hold a match for the same post on
     /// the same site, and you called it the wrong match on all of them or on none. A copy you took out of the card with
-    /// Copies ("Not the same picture") is a card of its own, so a choice on the others leaves it alone.
+    /// Copies ("Not the same picture") is a card of its own, so a choice on the others leaves it alone. A picture with
+    /// versions of its drawing about as like it (`close_versions`) goes only with the same Telegram file.
     pub fn copies(&self, message: i64, post: &str, site: Option<&str>) -> Vec<i64> {
         let found_in = |row: &Row| row.matches.iter().find(|found| found.post == post && found.site.as_deref() == site).cloned();
         let Some(found) = self.rows.get(&message).and_then(found_in) else { return vec![] };
-        // a picture with versions of its drawing about as like it may be another version than the others' picture
+        // a picture with versions of its drawing about as like it may be another version than the others' picture,
+        // unless it is the very same Telegram file
         let alone = |found: &Match| found.close_versions == Some(true);
-        if alone(&found) {
-            return vec![message];
-        }
+        let file = self.rows.get(&message).and_then(crate::duplicates::file_of);
+        let together = |row: &Row, other: &Match| !(alone(&found) || alone(other)) || file.is_some_and(|file| crate::duplicates::file_of(row) == Some(file));
         let wrong = found.wrong == Some(true);
         self.rows
             .iter()
-            .filter(|(_, row)| found_in(row).is_some_and(|other| (other.wrong == Some(true)) == wrong && !alone(&other)))
+            .filter(|(number, row)| **number == message || found_in(row).is_some_and(|other| (other.wrong == Some(true)) == wrong && together(row, &other)))
             .map(|(other, _)| *other)
             .collect()
     }

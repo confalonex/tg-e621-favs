@@ -53,6 +53,17 @@ pub trait Telegram: Send + Sync {
         let frames = with_video(self, message, |path, duration| async move { pictures::frames_at(path.as_os_str(), duration, &shares).await }).await?;
         Ok(frames.unwrap_or_default())
     }
+
+    /// JPEG bytes of a video's first frame (see `pictures::FIRST`) and of a frame inside it (see `video_frame`), each
+    /// None when the video is too big or ffmpeg can't read it. The video is downloaded once for both.
+    async fn first_and_inside(&self, message: &Message) -> AnyResult<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+        let frames = with_video(self, message, |path, duration| async move {
+            let first = pictures::frames_at(path.as_os_str(), duration, &[pictures::FIRST]).await.into_iter().next().flatten();
+            (first, pictures::video_frame(&path, duration).await)
+        })
+        .await?;
+        Ok(frames.unwrap_or((None, None)))
+    }
 }
 
 /// Runs `work` on the message's video saved in a folder of its own, with its length when Telegram knows it; None

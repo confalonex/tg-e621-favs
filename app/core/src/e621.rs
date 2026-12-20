@@ -261,6 +261,38 @@ impl E621Account {
             .collect())
     }
 
+    /// e621's own image search (IQDB) for a PNG: (post, similarity from 0 to 1), best first. It knows a post as soon as
+    /// it is uploaded, when Fluffle may not yet.
+    pub async fn similar(&self, png: &[u8]) -> Result<Vec<(String, f64)>> {
+        let mut last = self.turn.lock().await;
+        if let Some(previous) = *last {
+            sleep_until(previous + self.pause).await;
+        }
+        *last = Some(Instant::now());
+        let part = reqwest::multipart::Part::bytes(png.to_vec()).file_name("image.png").mime_str("image/png")?;
+        let response = self
+            .http
+            .post(format!("{}/iqdb_queries.json", self.base))
+            .basic_auth(&self.user, Some(&self.key))
+            .header("User-Agent", format!("tg-e621-favs/1.0 (by {} on e621)", self.user))
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+            .send()
+            .await?;
+        drop(last);
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            return Err(LimitReached("e621 reports its request limit".into()).into());
+        }
+        let body: Value = response.error_for_status()?.json().await?;
+        let mut found: Vec<(String, f64)> = body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| Some((hit["post_id"].as_i64()?.to_string(), hit["score"].as_f64()? / 100.0)))
+            .collect();
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(found)
+    }
+
     /// True when this added the favorite, false when it was already there.
     pub async fn favorite(&self, post: &str) -> Result<bool> {
         self.forget(post);

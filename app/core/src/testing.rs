@@ -33,7 +33,10 @@ use crate::types::{Match, MatchState, Outcome, Row, Via};
 
 pub fn jpeg() -> Vec<u8> {
     let mut out = Cursor::new(Vec::new());
-    RgbImage::from_pixel(100, 80, Rgb([200, 30, 30])).write_to(&mut out, ImageFormat::Jpeg).expect("encode a test picture");
+    // two colors, so it isn't a picture of almost one color (see pictures::nearly_blank)
+    RgbImage::from_fn(100, 80, |x, _| if x < 50 { Rgb([200, 30, 30]) } else { Rgb([30, 30, 200]) })
+        .write_to(&mut out, ImageFormat::Jpeg)
+        .expect("encode a test picture");
     out.into_inner()
 }
 
@@ -145,6 +148,14 @@ pub fn e621_video(id: i64, seconds: f64, width: u32, height: u32, parent: Option
     post
 }
 
+/// A GIF post, as e621 sends one.
+pub fn e621_gif(id: i64) -> Value {
+    let mut post = e621_post(id, false, 0);
+    post["files"]["original"]["url"] = json!("f.gif");
+    post["files"]["meta"] = json!({"ext": "gif"});
+    post
+}
+
 pub fn fluffle_hit(url: &str, kind: &str, distance: f64, platform: &str) -> Value {
     json!({"url": url, "match": kind, "distance": distance, "platform": platform})
 }
@@ -169,6 +180,17 @@ pub struct Fake {
     pub delete_calls: AtomicUsize,
     pub downloads: AtomicUsize,
     pub replies: Mutex<Vec<(i64, String)>>,
+    /// Messages whose picture, or video preview, is white all over.
+    pub blank: Mutex<HashSet<i64>>,
+    /// Videos whose first frame ffmpeg reads; no frame comes from the others.
+    pub first_frames: Mutex<HashSet<i64>>,
+}
+
+/// A white picture, as the first frame of many videos.
+pub fn white() -> Vec<u8> {
+    let mut out = Cursor::new(Vec::new());
+    RgbImage::from_pixel(100, 80, Rgb([255, 255, 255])).write_to(&mut out, ImageFormat::Jpeg).expect("encode a test picture");
+    out.into_inner()
 }
 
 impl Fake {
@@ -178,6 +200,10 @@ impl Fake {
 
     pub fn deleted(&self) -> Vec<i64> {
         lock(&self.deleted).clone()
+    }
+
+    fn picture_of(&self, message: i64) -> Vec<u8> {
+        if lock(&self.blank).contains(&message) { white() } else { jpeg() }
     }
 
     pub fn lost() -> telegram::Error {
@@ -261,15 +287,19 @@ impl Telegram for Arc<Fake> {
         if lock(&self.fail_download).contains(&message.id) {
             return Err(telegram::Error::Telegram { code: 400, message: "FILE_REFERENCE_EXPIRED".into() });
         }
-        Ok(Some(jpeg()))
+        Ok(Some(self.picture_of(message.id)))
     }
 
     async fn download_thumbnail(&self, message: &Message) -> ChatResult<Option<Vec<u8>>> {
-        Ok(message.file.as_ref().and_then(|file| file.thumbnail_id).map(|_| jpeg()))
+        Ok(message.file.as_ref().and_then(|file| file.thumbnail_id).map(|_| self.picture_of(message.id)))
     }
 
     async fn download_range(&self, _message: &Message, start: u64, length: u64) -> ChatResult<Option<Vec<u8>>> {
         Ok(Some((start..start + length).map(|byte| (byte % 251) as u8).collect()))
+    }
+
+    async fn first_and_inside(&self, message: &Message) -> anyhow::Result<(Option<Vec<u8>>, Option<Vec<u8>>)> {
+        Ok((lock(&self.first_frames).contains(&message.id).then(jpeg), None))
     }
 }
 

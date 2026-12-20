@@ -107,6 +107,26 @@ pub async fn distance_later(one: Vec<u8>, other: Vec<u8>) -> Option<f64> {
     tokio::task::spawn_blocking(move || distance(&one, &other)).await.ok()?
 }
 
+/// At least this share of a nearly blank picture's grey points are within `BLANK_SHADES` of its middle shade. A white
+/// first frame with a small signature in a corner has 98%; drawings on a white background 80% at most.
+const BLANK_SHARE: f64 = 0.95;
+const BLANK_SHADES: u8 = 10;
+
+/// Whether a picture is almost one color, such as a video's white or black first frame. The search services find
+/// anything for one, even "exact": it can't tell which post it is. False when it can't be read.
+pub fn nearly_blank(image: &[u8]) -> bool {
+    let Some(grid) = grid(image) else { return false };
+    let mut shades: Vec<u8> = grid.pixels().map(|point| point.0[0]).collect();
+    shades.sort_unstable();
+    let middle = shades[shades.len() / 2];
+    let near = shades.iter().filter(|shade| shade.abs_diff(middle) <= BLANK_SHADES).count();
+    near as f64 >= BLANK_SHARE * shades.len() as f64
+}
+
+pub async fn nearly_blank_later(image: Vec<u8>) -> bool {
+    tokio::task::spawn_blocking(move || nearly_blank(&image)).await.unwrap_or(false)
+}
+
 /// How many seconds the video at `path` lasts, as ffprobe reads it; 0 when it can't.
 pub async fn video_length(path: &Path) -> f64 {
     let probe = Command::new("ffprobe")
@@ -123,6 +143,8 @@ pub async fn video_length(path: &Path) -> f64 {
 pub const FRAME_POINTS: [f64; 3] = [0.25, 0.5, 0.75];
 /// The frame that stands for a video without Telegram's preview picture: its look must not change between checks.
 pub const MIDDLE: f64 = 0.5;
+/// A video's first frame: for a GIF it is usually the picture e621 shows as its preview, which is what Fluffle knows.
+pub const FIRST: f64 = 0.0;
 
 /// JPEG bytes of a frame at a random point between 10% and 90% of the video at `path`, so each search, a Check
 /// again too, looks at another frame and skips title cards and end screens; None when ffmpeg is missing or can't
@@ -332,6 +354,20 @@ mod tests {
     }
 
     #[test]
+    fn a_white_frame_with_a_small_signature_is_nearly_blank_and_a_drawing_is_not() {
+        let mut frame = RgbImage::from_pixel(640, 360, Rgb([255, 255, 255]));
+        for x in 560..630 {
+            for y in 330..350 {
+                frame.put_pixel(x, y, Rgb([20, 20, 20]));
+            }
+        }
+        assert!(nearly_blank(&encode(&frame, ImageFormat::Jpeg)));
+        assert!(nearly_blank(&jpeg()));
+        assert!(!nearly_blank(&drawing(0, 600)));
+        assert!(!nearly_blank(b"not a picture"));
+    }
+
+    #[test]
     fn a_picture_of_one_color_has_a_plain_look() {
         assert!(plain(&look(&jpeg()).unwrap()));
         assert!(!plain(&look(&drawing(0, 600)).unwrap()));
@@ -424,6 +460,18 @@ mod tests {
         assert!(first.iter().all(Option::is_some));
         assert_eq!(first, frames_at(clip.as_os_str(), None, &FRAME_POINTS).await);
         assert_ne!(first[0], first[2]);
+    }
+
+    #[tokio::test]
+    async fn the_first_frame_of_a_real_video_is_its_first_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        // White for the first second, then black
+        let args = ["-f", "lavfi", "-i", "color=white:size=64x64:rate=5:duration=1", "-f", "lavfi", "-i", "color=black:size=64x64:rate=5:duration=3",
+                    "-filter_complex", "[0][1]concat=n=2:v=1"];
+        let Some(clip) = make_clip(folder.path(), "clip.mp4", &args).await else { return };
+        let frame = frames_at(clip.as_os_str(), None, &[FIRST]).await.remove(0).unwrap();
+        let grey = image::load_from_memory(&frame).unwrap().to_luma8();
+        assert!(grey.get_pixel(32, 32).0[0] > 200);
     }
 
     #[tokio::test]

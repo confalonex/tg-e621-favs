@@ -34,6 +34,8 @@ pub enum Outcome {
 pub enum Via {
     Fluffle,
     Saucenao,
+    /// e621's own image search (IQDB), which knows a post as soon as it is uploaded. Score 0 to 1, as Fluffle's.
+    E621,
     Link,
     /// You picked this version of the picture with Find the right version.
     Chosen,
@@ -92,6 +94,14 @@ pub struct Fit {
     /// How long the post lasts, to show beside the video's own length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
+}
+
+impl Match {
+    /// A video or GIF whose e621 post is only a still picture: the picture can be favorited, but the animation isn't
+    /// saved by it, so its message stays in Telegram.
+    pub fn still(&self) -> bool {
+        self.fit.as_ref().is_some_and(|fit| !fit.moving)
+    }
 }
 
 impl Fit {

@@ -426,16 +426,17 @@ async fn one_delete_skips_every_older_copy_deleted_by_hand() {
 }
 
 #[tokio::test]
-async fn picking_the_post_called_wrong_by_mistake_makes_it_right_and_keeps_so() {
+async fn picking_the_post_called_wrong_by_mistake_brings_back_add_and_skip_and_keeps_so() {
     let env = Env::new().await;
     env.telegram.add(photo(1));
+    let row = card(1, Outcome::WouldFavorite, vec![found("7", None, MatchState::WouldFavorite)]);
+    crate::storage::append_rows(&env.dir.path().join("results.jsonl"), &[row]).unwrap();
     let live = env.live();
-    waiting(&live, 1, "7", None);
     live.mark_wrong(1, "7", None, true, true).await.unwrap();
     live.pick_version(1, "7").await.unwrap();
     let wrong = |live: &Live| live.board().rows[&1].matches[0].wrong;
     assert_eq!(wrong(&live), None);
-    assert_eq!(env.telegram.deleted(), [1]);
+    assert!(env.telegram.deleted().is_empty(), "nothing favorited or deleted before Add");
     let later = Env::new().await;
     std::fs::copy(env.dir.path().join("results.jsonl"), later.dir.path().join("results.jsonl")).unwrap();
     assert_eq!(wrong(&later.live()), None, "after a restart too");
@@ -469,6 +470,25 @@ async fn a_picture_with_versions_about_as_like_it_is_never_a_copy() {
     waiting(&live, 3, "7", None);
     assert_eq!(live.board().copies(1, "7", None), [1, 3]);
     assert_eq!(live.board().copies(2, "7", None), [2]);
+}
+
+#[tokio::test]
+async fn the_same_telegram_file_is_one_card_even_with_versions_about_as_like_it() {
+    let env = Env::new().await;
+    let live = env.live();
+    let unsure = |message, file: &str| {
+        let found = crate::types::Match { trusted: false, close_versions: Some(true), ..found("7", None, MatchState::WouldFavorite) };
+        let mut row = card(message, Outcome::WouldFavorite, vec![found]);
+        row.extra.insert("file".into(), json!(file));
+        row
+    };
+    live.report(&mut unsure(1, "photo:a"));
+    live.report(&mut unsure(2, "photo:a"));
+    live.report(&mut unsure(3, "photo:b"));
+    waiting(&live, 4, "7", None);
+    assert_eq!(live.board().copies(1, "7", None), [1, 2]);
+    assert_eq!(live.board().copies(3, "7", None), [3]);
+    assert_eq!(live.board().copies(4, "7", None), [4]);
 }
 
 fn state_of(live: &Live, message: i64) -> Option<MatchState> {
@@ -512,6 +532,42 @@ async fn the_version_you_pick_becomes_the_match_is_favorited_and_its_message_lea
     assert_eq!(row.matches.iter().map(|found| (found.post.as_str(), found.state, found.via)).collect::<Vec<_>>(), [("8", Some(MatchState::Favorited), crate::types::Via::Chosen)]);
     assert_eq!(row.outcome, Outcome::Favorited);
     assert_eq!(env.telegram.deleted(), [1]);
+}
+
+#[tokio::test]
+async fn picking_the_match_found_as_the_right_version_brings_back_add_and_skip() {
+    let env = Env::new().await;
+    env.telegram.add(photo(1));
+    env.telegram.add(photo(2));
+    let live = env.live();
+    waiting(&live, 1, "7", None);
+    waiting(&live, 2, "7", None);
+    live.mark_wrong(1, "7", None, true, false).await.unwrap();
+    live.pick_version(1, "7").await.unwrap();
+    for message in [1, 2] {
+        let row = live.state(0).rows.into_iter().find(|row| row.message == message).unwrap();
+        let found = &row.matches[0];
+        assert_eq!((found.post.as_str(), found.via, found.wrong, found.mine, found.state), ("7", crate::types::Via::Fluffle, None, None, Some(MatchState::WouldFavorite)));
+    }
+    assert_eq!(env.favorites_asked().await, 0, "nothing favorited before Add");
+    assert!(env.telegram.deleted().is_empty());
+    assert_eq!(live.board().copies(1, "7", None), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_still_version_picked_for_a_gif_keeps_its_message() {
+    let env = Env::new().await;
+    env.telegram.add(video(1));
+    env.e621_has(vec![e621_post(8, false, 0)]).await;
+    let live = env.live();
+    let mut gif = card(1, Outcome::WouldFavorite, vec![found("7", None, MatchState::WouldFavorite)]);
+    gif.source = Some("gif".into());
+    live.report(&mut gif);
+    live.mark_wrong(1, "7", None, true, true).await.unwrap();
+    live.pick_version(1, "8").await.unwrap();
+    let row = live.state(0).rows.into_iter().find(|row| row.message == 1).unwrap();
+    assert_eq!((row.matches[0].post.as_str(), row.matches[0].state, row.matches[0].still()), ("8", Some(MatchState::Favorited), true));
+    assert!(env.telegram.deleted().is_empty(), "the animation itself isn't saved");
 }
 
 #[tokio::test]

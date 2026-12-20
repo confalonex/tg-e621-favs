@@ -1,4 +1,4 @@
-//! Searching an image on Fluffle and SauceNAO for its e621 post, or for the other sites that have it.
+//! Searching an image on Fluffle, e621 and SauceNAO for its e621 post, or for the other sites that have it.
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::e621::E621Account;
 use crate::furaffinity::fa_post_id;
 use crate::links::{e621_post_id, tweet_id};
 use crate::services::{LimitReached, RETRY_WAITS, patiently_after};
@@ -24,6 +25,10 @@ pub const MIN_FLUFFLE_SCORE: f64 = 0.9;
 /// Results Fluffle returns across all its sites (8 to 32), so other sites' copies can't crowd out e621.
 const FLUFFLE_LIMIT: &str = "32";
 pub const MIN_SAUCENAO_SIMILARITY: f64 = 90.0;
+/// e621's own search: copies score about 0.94 and up, other pictures about 0.65 and below.
+pub const MIN_E621_SCORE: f64 = 0.9;
+/// Below this, e621's best result is only the closest candidate.
+const E621_REVIEW_SCORE: f64 = 0.8;
 /// Seconds to wait each time Fluffle reports its limit, before giving up on this run.
 const LIMIT_WAITS: [u64; 4] = [30, 60, 120, 300];
 /// SauceNAO allows 4 searches every 30 seconds on a free account.
@@ -361,11 +366,31 @@ impl Fluffle {
 /// (match or None, closest candidate or None, other sites that have the image, best first).
 ///
 /// SauceNAO only searches images without a trusted Fluffle match, and only when given: its searches are few a day.
-/// A trusted SauceNAO match wins over an untrusted Fluffle one.
-pub async fn find_post(http: &Client, fluffle: &Fluffle, sauce: Option<&SauceNAO>, png: &[u8]) -> Result<Found> {
-    let (found, closest, elsewhere) = fluffle.search(http, png).await?;
+/// A trusted SauceNAO match wins over an untrusted Fluffle one. When Fluffle finds nothing, e621's own search
+/// (`e621`) goes before SauceNAO: Fluffle learns new posts days late, and SauceNAO's searches are few.
+pub async fn find_post(http: &Client, fluffle: &Fluffle, e621: Option<&E621Account>, sauce: Option<&SauceNAO>, png: &[u8]) -> Result<Found> {
+    let (found, mut closest, elsewhere) = fluffle.search(http, png).await?;
     if found.as_ref().is_some_and(|found| found.trusted) {
         return Ok((found, None, vec![]));
+    }
+    if found.is_none()
+        && let Some(e621) = e621
+    {
+        match e621.similar(png).await {
+            Ok(hits) => {
+                if let Some((post, score)) = hits.into_iter().next() {
+                    let hit = new_match(post, Via::E621, score, score >= MIN_E621_SCORE, None);
+                    if score >= E621_REVIEW_SCORE {
+                        return Ok((Some(hit), None, vec![]));
+                    }
+                    if closest.as_ref().is_none_or(|near| near.score < hit.score) {
+                        closest = Some(hit);
+                    }
+                }
+            }
+            // e621's search is a help: without it, SauceNAO is next as before
+            Err(error) => eprintln!("e621's image search failed: {error:#}"),
+        }
     }
     let Some(sauce) = sauce else {
         return Ok(if found.is_some() { (found, None, vec![]) } else { (None, closest, elsewhere) });
@@ -588,14 +613,44 @@ mod tests {
         Mock::given(path("/")).respond_with(ResponseTemplate::new(200).set_body_json(fluffle_body("unlikely", 0.4))).mount(&fluffle_server).await;
         Mock::given(path("/")).respond_with(ResponseTemplate::new(200).set_body_json(sauce("96", json!({"e621_id": 9})))).mount(&sauce_server).await;
         let http = Client::new();
-        let (found, closest, _) = find_post(&http, &fluffle_at(&fluffle_server), Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
+        let (found, closest, _) = find_post(&http, &fluffle_at(&fluffle_server), None, Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
         assert_eq!((found.unwrap().post, closest), ("9".into(), None));
 
         // A trusted Fluffle match is not searched again on SauceNAO.
         let trusted = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(fluffle_body("exact", 0.95))).mount(&trusted).await;
-        let (found, _, _) = find_post(&http, &fluffle_at(&trusted), Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
+        let (found, _, _) = find_post(&http, &fluffle_at(&trusted), None, Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
         assert_eq!(found.unwrap().post, "7");
+        assert_eq!(sauce_server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn e621_s_own_search_finds_what_fluffle_doesn_t_know_yet_before_saucenao() {
+        let fluffle_server = MockServer::start().await;
+        let e621_server = MockServer::start().await;
+        let sauce_server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []}))).mount(&fluffle_server).await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(sauce("96", json!({"e621_id": 9})))).mount(&sauce_server).await;
+        let e621 = E621Account::with_base(Client::new(), &e621_server.uri(), "ann", "key", Duration::ZERO, vec![]);
+        let http = Client::new();
+        let sauce = fast_sauce(&sauce_server, "k");
+        let fluffle = fluffle_at(&fluffle_server);
+        let search = || find_post(&http, &fluffle, Some(&e621), Some(&sauce), b"png");
+
+        // a copy: a trusted match, and SauceNAO isn't asked
+        let answer = |hits: Value| Mock::given(path("/iqdb_queries.json")).respond_with(ResponseTemplate::new(200).set_body_json(hits));
+        let copy = answer(json!([{"post_id": 5, "score": 63.0}, {"post_id": 6, "score": 94.2}])).mount_as_scoped(&e621_server).await;
+        let (found, _, _) = search().await.unwrap();
+        let found = found.unwrap();
+        assert_eq!((found.post.as_str(), found.via, found.trusted), ("6", Via::E621, true));
+        assert!((found.score.unwrap() - 0.942).abs() < 1e-9);
+        assert_eq!(sauce_server.received_requests().await.unwrap().len(), 0);
+        drop(copy);
+
+        // only far pictures: the closest candidate, then SauceNAO as before
+        let _far = answer(json!([{"post_id": 5, "score": 63.0}])).mount_as_scoped(&e621_server).await;
+        let (found, closest, _) = search().await.unwrap();
+        assert_eq!((found.unwrap().post, closest), ("9".into(), None));
         assert_eq!(sauce_server.received_requests().await.unwrap().len(), 1);
     }
 
@@ -607,7 +662,7 @@ mod tests {
                                       row("https://www.furaffinity.net/view/1/", "probable", 0.7, "Fur Affinity")]});
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body)).mount(&fluffle_server).await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(sauce("50", json!({})))).mount(&sauce_server).await;
-        let (found, closest, elsewhere) = find_post(&Client::new(), &fluffle_at(&fluffle_server), Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
+        let (found, closest, elsewhere) = find_post(&Client::new(), &fluffle_at(&fluffle_server), None, Some(&fast_sauce(&sauce_server, "k")), b"png").await.unwrap();
         assert_eq!((found, closest.unwrap().post, elsewhere.len()), (None, "3".into(), 1));
     }
 }

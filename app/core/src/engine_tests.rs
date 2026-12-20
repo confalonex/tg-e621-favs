@@ -323,6 +323,81 @@ async fn a_video_is_searched_by_its_preview_and_a_check_keeps_the_look_and_file_
 }
 
 #[tokio::test]
+async fn an_exact_match_of_a_picture_of_almost_one_color_is_never_trusted() {
+    let env = chat_with_match(1, false, 0).await;
+    crate::shared::lock(&env.telegram.blank).insert(1);
+    env.run(env.check(applying(&env), &notices()), &[1]).await.unwrap();
+    let card = env.card(1);
+    assert_eq!(env.favorites_asked().await, 0);
+    assert_eq!(card["matches"][0]["trusted"], false);
+    assert_eq!(card["notes"][0], "the picture searched is almost one color, so the match can be any post: check it");
+}
+
+#[tokio::test]
+async fn a_white_video_preview_is_not_searched_but_a_frame_of_the_video_is() {
+    let env = Env::new().await;
+    env.telegram.add(video(1));
+    crate::shared::lock(&env.telegram.blank).insert(1);
+    env.run(env.check(env.options(), &notices()), &[1]).await.unwrap();
+    // no frame comes from the fake video, so only the last resort, the preview itself, is searched, once
+    assert_eq!(env.fluffle.received_requests().await.unwrap().len(), 1);
+    assert_eq!(env.card(1)["notes"][0], "the video itself could not be searched (too big, or ffmpeg is missing)");
+}
+
+#[tokio::test]
+async fn a_gif_is_found_by_its_first_frame_when_the_preview_finds_nothing() {
+    let env = Env::new().await;
+    env.telegram.add(video(1));
+    // a white preview isn't searched; the first frame is, and Fluffle knows it
+    crate::shared::lock(&env.telegram.blank).insert(1);
+    crate::shared::lock(&env.telegram.first_frames).insert(1);
+    env.e621_has(vec![e621_gif(7)]).await;
+    env.fluffle_answers(exact(7)).await;
+    env.run(env.check(env.options(), &notices()), &[1]).await.unwrap();
+    let card = env.card(1);
+    assert_eq!(card["matches"][0]["post"], "7");
+    assert_eq!(card["notes"], json!([]));
+    assert_eq!(env.fluffle.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_gif_found_as_a_still_picture_is_favorited_but_stays_in_telegram() {
+    let env = Env::new().await;
+    env.telegram.add(video(1));
+    env.e621_has(vec![e621_post(7, false, 0)]).await;
+    env.fluffle_answers(exact(7)).await;
+    env.run(env.check(env.options(), &notices()), &[1]).await.unwrap();
+    let card = env.card(1);
+    assert_eq!((card["matches"][0]["post"].as_str(), card["matches"][0]["fit"]["moving"].as_bool()), (Some("7"), Some(false)));
+    assert_eq!(card["notes"][0], "e621's post is a still picture, not a video: check it is the right one. Favorited, it stays in Telegram, as the animation isn't saved");
+    let rule = crate::outcomes::AutoRule::default();
+    let mut found: crate::types::Match = serde_json::from_value(card["matches"][0].clone()).unwrap();
+    found.state = Some(MatchState::Favorited);
+    found.mine = Some(true);
+    assert!(!rule.done_with(&[found], 0, true));
+}
+
+#[tokio::test]
+async fn a_gif_found_as_a_still_picture_takes_the_animated_version_e621_links_to_it() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+    let env = Env::new().await;
+    env.telegram.add(video(1));
+    let mut still = e621_post(6, false, 0);
+    still["relationships"] = json!({"parent_id": null, "children": [7]});
+    let mut gif = e621_gif(7);
+    gif["relationships"] = json!({"parent_id": 6, "children": []});
+    env.e621_has(vec![still.clone(), gif.clone()]).await;
+    Mock::given(method("GET")).and(path("/posts.json")).and(query_param("tags", "~id:6 ~parent:6 ~parent:6"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([still, gif]))).with_priority(1).mount(&env.e621).await;
+    env.fluffle_answers(exact(6)).await;
+    env.run(env.check(env.options(), &notices()), &[1]).await.unwrap();
+    let card = env.card(1);
+    assert_eq!((card["matches"][0]["post"].as_str(), card["matches"][0]["fit"]["moving"].as_bool()), (Some("7"), Some(true)));
+    assert_eq!(card["notes"][0], "e621 has other versions of this video: #7 is the one like yours, not #6");
+}
+
+#[tokio::test]
 async fn a_video_spends_one_saucenao_search_not_two() {
     use wiremock::{Mock, ResponseTemplate};
     use wiremock::matchers::method;

@@ -10,6 +10,7 @@ describe("how", () => {
     expect(how({ post: "1", via: "link", score: null, trusted: true, site: "furaffinity" })).toBe("Direct Fur Affinity link");
     expect(how({ post: "1", via: "fluffle", score: 0.29, trusted: true })).toBe("Fluffle, 29% similar");
     expect(how({ post: "1", via: "saucenao", score: 91.5, trusted: false })).toBe("Probable, check it · SauceNAO, 91.5% similar");
+    expect(how({ post: "1", via: "e621", score: 0.94, trusted: true })).toBe("e621 search, 94% similar");
   });
 });
 

@@ -390,9 +390,22 @@ impl Live {
         if post.is_empty() || !post.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(bad("That isn't an e621 post number."));
         }
-        if !self.board().rows.get(&message).is_some_and(|row| row.deleted != Some(true)) {
-            return Err(bad("Only a card still in Telegram can take another version. Reload the page."));
+        let (same, moving) = {
+            let board = self.board();
+            let Some(row) = board.rows.get(&message).filter(|row| row.deleted != Some(true)) else {
+                return Err(bad("Only a card still in Telegram can take another version. Reload the page."));
+            };
+            let same = row.matches.iter().any(|found| found.site.is_none() && found.wrong == Some(true) && found.post == post);
+            (same, is_moving(row))
+        };
+        if same {
+            // the match found was right after all: the card waits for Add or Skip again, nothing favorited yet
+            let before = self.seq();
+            self.board().record_unjudged(message, post, &None);
+            return Ok(self.state(before));
         }
+        // a still picture of a video or GIF doesn't save the animation; when e621 can't tell, it counts as one
+        let still = moving && !matches!(self.services.e621.post(post).await, Ok(Some(found)) if crate::e621::motion_of(&found).moving);
         let state = self.state_after("favorite", post, false).await?;
         let before = self.seq();
         let copies = {
@@ -401,7 +414,7 @@ impl Live {
             let wrong = board.rows.get(&message).and_then(|row| row.matches.iter().find(|found| found.site.is_none() && found.wrong == Some(true)).map(|found| found.post.clone()));
             let card = wrong.map_or_else(|| vec![message], |wrong| board.copies(message, &wrong, None));
             for number in card {
-                board.record_version(number, post);
+                board.record_version(number, post, still);
             }
             let copies = board.copies(message, post, None);
             for copy in &copies {

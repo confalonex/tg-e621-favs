@@ -24,7 +24,7 @@ The second goal is an emptier chat: with `delete_after_favorite` on, each messag
 
 - A run takes hours. The owner starts it, leaves it, and checks back now and then while it works.
 - Sources: Telegram photos and image files, e621 links, tweet links (read through FxTwitter), and other links through Telegram's preview image.
-- Search: Fluffle first, then SauceNAO, only when a SauceNAO API key is given and while its daily quota lasts (100 searches per day, 4 per 30 seconds).
+- Search: Fluffle first, then e621's own image search when Fluffle finds nothing (it learns new posts late), then SauceNAO, only when a SauceNAO API key is given and while its daily quota lasts (100 searches per day, 4 per 30 seconds).
 - A run stops and resumes from a saved position. Progress lives in `position.txt` and `seen.txt`.
 
 ## Capabilities and Constraints
