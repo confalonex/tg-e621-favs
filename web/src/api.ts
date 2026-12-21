@@ -104,6 +104,13 @@ export const isMoving = (row: Row) => Boolean(row.moving) || row.source === "vid
 
 export type Counts = Record<Outcome, number>;
 
+/** The videos and GIFs of one card that leave Telegram unless you press Undo, and the milliseconds left. */
+export interface Deleting {
+  card: number;
+  messages: number[];
+  left_ms: number;
+}
+
 export interface State {
   /** A check of messages or misses is going. */
   running: boolean;
@@ -135,6 +142,7 @@ export interface State {
   nuking: boolean;
   /** A Bluesky account is connected, so its posts can be liked. */
   bluesky?: boolean;
+  deleting?: Deleting[];
 }
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="token"]')?.content ?? "";
@@ -251,6 +259,7 @@ export const markDifferent = (message: number) => send("/api/different", { messa
 /** Says a look-alike is the same picture: it goes from Telegram with the older card once that one is done. */
 export const markSame = (message: number) => send("/api/same", { message });
 /** Keeps a card's message in Telegram, or puts the card back where it was. */
+export const undoDelete = (card: number) => send("/api/undo-delete", { message: card });
 export const keepCard = (message: number, kept: boolean) => send("/api/keep", { message, kept });
 export const markWrong = (message: number, post: string, site: Match["site"], wrong: boolean, only = false) =>
   send("/api/wrong", { message, post, site: site ?? null, wrong, ...(only ? { only } : {}) });

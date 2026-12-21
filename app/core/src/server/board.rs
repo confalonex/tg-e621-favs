@@ -28,6 +28,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/fa-favorite", post(fa_favorite))
         .route("/api/fa-stop", post(fa_stop))
         .route("/api/delete-duplicate", post(delete_duplicate))
+        .route("/api/undo-delete", post(undo_delete))
         .route("/api/different", post(different))
         .route("/api/same", post(same))
         .route("/api/keep", post(keep))
@@ -191,6 +192,12 @@ async fn like(State(app): State<App>, body: Bytes) -> Answer {
     let liked = data.get("liked").and_then(Value::as_bool).ok_or_else(|| bad(REFUSAL))?;
     let url = data.get("url").and_then(Value::as_str).ok_or_else(|| bad(REFUSAL))?;
     app.live()?.like(message, url, liked).await.map(Json).map_err(IntoResponse::into_response)
+}
+
+/// Takes back the button that let a card's videos and GIFs go, while they still wait.
+async fn undo_delete(State(app): State<App>, body: Bytes) -> Answer {
+    let message = message(&object(&body)?, "message must be a message number.")?;
+    app.live()?.undo_delete(message).await.map(Json).map_err(IntoResponse::into_response)
 }
 
 async fn show_in_telegram(State(app): State<App>, body: Bytes) -> Answer {

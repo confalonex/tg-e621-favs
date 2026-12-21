@@ -2145,3 +2145,21 @@ svg.chat-icon { width: 20px; height: 20px; padding: 0; background: none; border-
 .fit { font-variant-numeric: tabular-nums; }
 .fit-on { color: var(--ink); font-weight: 600; }
 .fit-off { color: var(--red-ink); }
+
+/* The wait before a video or GIF leaves Telegram: neutral, as it is no error. */
+.toast-undo {
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--text);
+  background: var(--bar);
+  border-color: var(--line);
+}
+.toast-undo p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
+  margin: 0;
+}
+.toast-undo strong { font-variant-numeric: tabular-nums; }

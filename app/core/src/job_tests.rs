@@ -11,7 +11,7 @@ use crate::outcomes::AutoRule;
 use crate::shared::lock;
 use crate::storage;
 use crate::testing::*;
-use crate::types::{MatchState, Outcome};
+use crate::types::{Match, MatchState, Outcome, Row};
 
 fn last_notice(live: &Live) -> String {
     live.state(0).notices.last().cloned().unwrap_or_default()
@@ -924,6 +924,87 @@ async fn undo_brings_a_card_back_to_review_after_a_skip_and_after_a_favorite() {
     let again = env.live();
     assert_eq!(state_of(&again, 1), Some(MatchState::WouldFavorite), "and so after a restart");
     assert!(again.board().taken_back("7", None));
+}
+
+fn gif_card(message: i64, matches: Vec<Match>) -> Row {
+    let mut row = card(message, Outcome::WouldFavorite, matches);
+    row.source = Some("gif".into());
+    row
+}
+
+/// A board with two copies of a GIF, which wait `millis` before they leave Telegram.
+async fn waiting_gifs(env: &Env, millis: u64) -> Arc<Live> {
+    let live = env.live();
+    for message in [1, 2] {
+        env.telegram.add(video(message));
+        live.report(&mut gif_card(message, vec![found("7", None, MatchState::WouldFavorite)]));
+    }
+    *crate::shared::lock(&live.undo_window) = std::time::Duration::from_millis(millis);
+    live
+}
+
+#[tokio::test]
+async fn a_gif_you_let_go_waits_for_undo_which_takes_the_button_back() {
+    let env = Env::new().await;
+    let live = waiting_gifs(&env, 60_000).await;
+    for action in ["skip", "favorite"] {
+        let state = live.choose(&choice(1, "7", action)).await.unwrap();
+        assert_eq!(state.deleting.iter().map(|waiting| (waiting.card, waiting.messages.clone())).collect::<Vec<_>>(), [(1, vec![1, 2])]);
+        assert_eq!(state.to_clear, 0, "not offered as left over meanwhile");
+        let state = live.undo_delete(1).await.unwrap();
+        assert!(state.deleting.is_empty());
+        for message in [1, 2] {
+            assert_eq!((state_of(&live, message), live.board().rows[&message].outcome), (Some(MatchState::WouldFavorite), Outcome::WouldFavorite), "{action}");
+        }
+        assert_eq!(live.undo_delete(1).await.unwrap_err().status(), 409, "nothing waits any more");
+    }
+    assert!(env.telegram.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn a_gif_nobody_undoes_leaves_with_its_copies_and_a_photo_never_waits() {
+    let env = Env::new().await;
+    let live = waiting_gifs(&env, 100).await;
+    live.choose(&choice(1, "7", "favorite")).await.unwrap();
+    assert!(env.telegram.deleted().is_empty());
+    until(|| env.telegram.deleted().len() == 2).await;
+    assert!(live.answer().deleting.is_empty());
+    *crate::shared::lock(&live.undo_window) = std::time::Duration::from_secs(60);
+    env.telegram.add(photo(3));
+    waiting(&live, 3, "8", None);
+    live.choose(&choice(3, "8", "skip")).await.unwrap();
+    assert_eq!(env.telegram.deleted(), [1, 2, 3]);
+    // what the app does on its own never waits
+    env.telegram.add(video(4));
+    live.report(&mut gif_card(4, vec![found("9", None, MatchState::Favorited)]));
+    live.clear_done(&[4]).await;
+    assert_eq!(env.telegram.deleted(), [1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn a_gif_whose_card_changes_while_it_waits_stays() {
+    let env = Env::new().await;
+    let live = waiting_gifs(&env, 100).await;
+    live.choose(&choice(1, "7", "favorite")).await.unwrap();
+    live.keep(1, true).unwrap();
+    assert!(live.answer().deleting.is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await; // the time the delete would have taken: it must not come
+    assert!(env.telegram.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn undo_after_same_picture_asks_again() {
+    let env = Env::new().await;
+    let live = env.live();
+    env.telegram.add(video(1));
+    let unsure = Match { score: Some(0.5), ..found("7", None, MatchState::Favorited) };
+    live.report(&mut gif_card(1, vec![unsure]));
+    *crate::shared::lock(&live.undo_window) = std::time::Duration::from_secs(60);
+    assert_eq!(live.mark_wrong(1, "7", None, false, false).await.unwrap().deleting.len(), 1);
+    live.undo_delete(1).await.unwrap();
+    let row = live.board().rows[&1].clone();
+    assert_eq!((row.outcome, row.matches[0].mine, row.matches[0].wrong), (Outcome::WouldFavorite, None, None));
+    assert!(env.telegram.deleted().is_empty());
 }
 
 #[tokio::test]

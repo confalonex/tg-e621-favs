@@ -34,6 +34,24 @@ const pick = (label: string, option: string) => {
 };
 
 describe("App", () => {
+  it("counts down a GIF leaving Telegram, over the large view too, and Undo takes the button back", async () => {
+    vi.useFakeTimers();
+    const board = state({ rows: [row(4, "favorited", { images: ["/thumb/4"] })], deleting: [{ card: 4, messages: [4, 5], left_ms: 3000 }] });
+    const fetch = program(board, { "/api/undo-delete": () => json(state({ rows: [row(4, "would_favorite")], deleting: [] })) });
+    render(<App />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText(/^Deleting #4, #5 from Telegram/).textContent).toBe("Deleting #4, #5 from Telegram in 3 s");
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByText(/^Deleting #4, #5 from Telegram/).textContent).toContain("in 2 s");
+    fireEvent.click(screen.getByRole("button", { name: "Show the pictures of message 4 larger" }));
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    const undo = within(screen.getByRole("dialog", { name: "Both pictures, larger" })).getByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(sent(fetch, "/api/undo-delete")).toEqual([{ message: 4 }]);
+    expect(screen.queryByText(/^Deleting #4/)).toBeNull();
+  });
+
   it("shows empty sheets while it loads, then says how to start", async () => {
     program(state());
     render(<App />);

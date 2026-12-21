@@ -7,7 +7,7 @@ mod routes;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -118,7 +118,33 @@ pub(crate) struct JobState {
     pub counters: Vec<Arc<Counter>>,
 }
 
+/// How long a video or GIF you let go with a button waits before it leaves Telegram, so Undo can take the button back:
+/// only a frame of it is kept, so it would be lost.
+pub const UNDO_WINDOW: Duration = Duration::from_secs(3);
+
+/// The button that let some messages go, to take it back.
+#[derive(Debug, Clone)]
+pub enum Pressed {
+    /// Add, Skip or "Did it on FA" on this post (None for e621).
+    Choice { post: String, site: Option<String> },
+    /// "Same picture" or "Right match after all" on this post, with what you had said before.
+    Judged { post: String, site: Option<String>, before: Option<bool> },
+}
+
+/// The videos and GIFs of one card about to leave Telegram.
+struct Waiting {
+    card: i64,
+    messages: Vec<i64>,
+    due: Instant,
+    pressed: Pressed,
+}
+
 pub struct Live {
+    /// This board itself, for the deletes that wait.
+    me: Weak<Live>,
+    waiting: Mutex<Vec<Waiting>>,
+    /// `UNDO_WINDOW`; zero deletes at once.
+    pub(crate) undo_window: Mutex<Duration>,
     pub chat: i64,
     pub chat_name: String,
     pub folder: ChatFolder,
@@ -171,6 +197,16 @@ pub struct State {
     pub history: usize,
     pub fa_left: usize,
     pub bluesky: bool,
+    /// The videos and GIFs that leave Telegram unless you press Undo.
+    pub deleting: Vec<Deleting>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Deleting {
+    /// The card whose button was pressed, which Undo names.
+    pub card: i64,
+    pub messages: Vec<i64>,
+    pub left_ms: u64,
 }
 
 impl Live {
@@ -194,7 +230,10 @@ impl Live {
             board.notice(format!("Fur Affinity automatic favorites are off: {why}"));
         }
         board.load_history();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            waiting: Mutex::new(vec![]),
+            undo_window: Mutex::new(UNDO_WINDOW),
             chat: parts.chat,
             chat_name: parts.chat_name,
             folder: parts.folder,
@@ -350,6 +389,8 @@ impl Live {
             };
             (running, auto_running, running.then_some(jobs.job).flatten(), auto_running && jobs.nuking, jobs.workers, sum(Counter::total), sum(Counter::done))
         };
+        let deleting = self.deleting();
+        let to_clear = to_clear.saturating_sub(deleting.iter().map(|waiting| waiting.messages.len()).sum());
         let position = storage::read_position(&self.folder.position).unwrap_or_else(|error| {
             eprintln!("[developer] could not read the position: {error}");
             0
@@ -379,6 +420,7 @@ impl Live {
             history,
             fa_left: queued + tabs,
             bluesky: lock(&self.accounts).bluesky.is_some(),
+            deleting,
         }
     }
 
@@ -425,25 +467,87 @@ impl Live {
     /// Deletes from Telegram the messages whose pictures are now all in your favorites (or skipped, when the chat
     /// choice says so), and the look-alikes you called the same as them.
     pub async fn clear_done(&self, messages: &[i64]) {
+        let due = self.done_of(messages);
+        self.delete_or_say(&due).await;
+    }
+
+    /// `clear_done` for a button you pressed on `card`: its videos and GIFs wait `UNDO_WINDOW` first.
+    pub async fn clear_pressed(&self, card: i64, messages: &[i64], pressed: Pressed) {
+        let window = *lock(&self.undo_window);
+        let (waits, now): (Vec<i64>, Vec<i64>) = {
+            let due = self.done_of(messages);
+            let board = self.board();
+            due.into_iter().partition(|message| !window.is_zero() && board.rows.get(message).is_some_and(crate::outcomes::moving))
+        };
+        if !waits.is_empty() {
+            let mut waiting = lock(&self.waiting);
+            waiting.retain(|earlier| !earlier.messages.iter().any(|message| waits.contains(message)));
+            waiting.push(Waiting { card, messages: waits, due: Instant::now() + window, pressed });
+            if let Some(live) = self.me.upgrade() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(window).await;
+                    live.delete_waited().await;
+                });
+            }
+        }
+        self.delete_or_say(&now).await;
+    }
+
+    /// Deletes what waited long enough, unless its card changed meanwhile and still needs it.
+    async fn delete_waited(&self) {
+        let over: Vec<i64> = {
+            let mut waiting = lock(&self.waiting);
+            let now = Instant::now();
+            waiting.extract_if(.., |entry| entry.due <= now).flat_map(|entry| entry.messages).collect()
+        };
+        let due = self.still_done(over);
+        self.delete_or_say(&due).await;
+    }
+
+    /// What waits, without the messages another button has kept meanwhile.
+    fn deleting(&self) -> Vec<Deleting> {
+        let waiting: Vec<(i64, Vec<i64>, Instant)> = lock(&self.waiting).iter().map(|entry| (entry.card, entry.messages.clone(), entry.due)).collect();
+        waiting
+            .into_iter()
+            .map(|(card, messages, due)| Deleting { card, messages: self.still_done(messages), left_ms: due.saturating_duration_since(Instant::now()).as_millis() as u64 })
+            .filter(|entry| !entry.messages.is_empty())
+            .collect()
+    }
+
+    /// Takes the button that let the card's videos and GIFs go out of the wait; None when they went already.
+    fn stop_waiting(&self, card: i64) -> Option<Pressed> {
+        let mut waiting = lock(&self.waiting);
+        let at = waiting.iter().position(|entry| entry.card == card)?;
+        Some(waiting.remove(at).pressed)
+    }
+
+    async fn delete_or_say(&self, messages: &[i64]) {
+        for (message, result) in self.delete_messages(messages).await {
+            if let Err(error) = result {
+                self.notice(format!("Message #{message} stays in Telegram: {error:#}"));
+            }
+        }
+    }
+
+    /// Of these messages, those no longer needed in Telegram and still there.
+    fn still_done(&self, messages: Vec<i64>) -> Vec<i64> {
+        let board = self.board();
+        let due = |message: &i64| board.rows.get(message).is_some_and(|row| row.deleted != Some(true) && row.kept != Some(true) && board.finished(row));
+        messages.into_iter().collect::<BTreeSet<_>>().into_iter().filter(due).collect()
+    }
+
+    /// `still_done` of the messages and their look-alikes; none when the chat doesn't delete.
+    fn done_of(&self, messages: &[i64]) -> Vec<i64> {
         let wanted = {
             let board = self.board();
             if !board.delete_after {
-                return;
+                return vec![];
             }
             // The look-alikes you called the same as one of these go with it.
             let followers = board.rows.iter().filter(|(_, row)| row.duplicate.as_ref().is_some_and(|dup| dup.checked == Some(true) && messages.contains(&dup.of))).map(|(other, _)| *other);
             messages.iter().copied().chain(followers).collect::<Vec<_>>()
         };
-        let due: Vec<i64> = {
-            let board = self.board();
-            let due = |message: &i64| board.rows.get(message).is_some_and(|row| row.deleted != Some(true) && row.kept != Some(true) && board.finished(row));
-            wanted.into_iter().collect::<BTreeSet<_>>().into_iter().filter(due).collect()
-        };
-        for (message, result) in self.delete_messages(&due).await {
-            if let Err(error) = result {
-                self.notice(format!("Message #{message} stays in Telegram: {error:#}"));
-            }
-        }
+        self.still_done(wanted)
     }
 
     /// Replies to a saved message in its own chat, so tapping the quote in Telegram jumps to it. The previous reply

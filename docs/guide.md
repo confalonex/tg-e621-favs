@@ -123,7 +123,7 @@ A post already in your favorites counts by itself only for a sure match: a trust
 
 Messages checked before this was on, or before it covered posts already in your favorites or skipped ones, stay until you press **Delete finished messages from Telegram** on the page. The button shows how many there are and appears only when there is something to delete.
 
-A message leaves Telegram at once, with no wait. If you pressed the wrong button, take the choice back on the card, in the tab it went to. The copies of one card go to Telegram as one request.
+A picture leaves Telegram at once, with no wait: if you pressed the wrong button, take the choice back on the card, in the tab it went to. Only a frame of a **video or GIF** is kept on the computer, so one you let go with a button (**Add**, **Skip**, **Same picture**) waits 3 seconds first. A box counts down "Deleting #N from Telegram in 3 s", in the large view too, and its **Undo** takes the button back: the card is as before, the favorite is removed, and the message stays. What the program deletes on its own, in a check or by Auto-favorites, never waits. The copies of one card go to Telegram as one request.
 
 Before deleting, the program keeps a copy of the picture in `kept/` (or `chats/<number>/kept/`), so the card still shows it, with "Deleted from Telegram" under its number. **Undo** still removes the favorite, but the message does not come back to Telegram. In a channel, your account must be allowed to delete messages there.
 

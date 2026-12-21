@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { copyOf, downloadedElsewhere, favoriteOnFa, likeTweet, skipOnFa, stopOnFa, type Row, type State } from "./api";
+import { copyOf, downloadedElsewhere, favoriteOnFa, likeTweet, skipOnFa, stopOnFa, undoDelete, type Row, type State } from "./api";
 import ConnectBluesky from "./ConnectBluesky";
+import DeletingToast from "./DeletingToast";
 import FaBar from "./FaBar";
 import FilterBar from "./FilterBar";
 import Sheet from "./Sheet";
@@ -186,6 +187,7 @@ export default function App() {
       <Toolbar state={state} offline={offline} workers={workers} onWorkers={setWorkers} act={actions.act} />
       <Banners offline={offline} error={actions.error} onDismiss={() => actions.setError(null)}
                faPending={actions.faPending} />
+      <DeletingToast deleting={state?.deleting} onUndo={(card) => void act(() => undoDelete(card))} />
 
       <BoardHead state={state} view={view} />
       <Board state={state} offline={offline} rows={rows} view={view} actions={actions} picks={picks}

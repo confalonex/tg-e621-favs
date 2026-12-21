@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-use super::{FA_TABS, Live, State};
+use super::{FA_TABS, Live, Pressed, State};
 use crate::bluesky::{self, LikeState};
 use crate::checks::DEFAULT_WORKERS;
 use crate::furaffinity;
@@ -356,17 +356,17 @@ impl Live {
             return Err(bad("That match isn't on this card any more. Reload the page."));
         }
         let before = self.seq();
-        let copies = {
+        let (copies, said) = {
             let mut board = self.board();
-            let found = match_in(board.rows.get(&message), post, &Site::Is(site.clone())).filter(|found| found.state != Some(MatchState::Gone)).is_some();
-            if !found {
+            let found = match_in(board.rows.get(&message), post, &Site::Is(site.clone())).filter(|found| found.state != Some(MatchState::Gone));
+            let Some(said) = found.map(|found| if found.mine == Some(true) { Some(false) } else { found.wrong }) else {
                 return Err(bad("That match isn't on this card any more. Reload the page."));
-            }
+            };
             board.record_wrong(message, post, &site, wrong, only);
-            board.copies(message, post, site.as_deref())
+            (board.copies(message, post, site.as_deref()), said)
         };
         if !wrong {
-            self.clear_done(&copies).await;
+            self.clear_pressed(message, &copies, Pressed::Judged { post: post.to_owned(), site, before: said }).await;
         }
         Ok(self.state(before))
     }
@@ -535,10 +535,41 @@ impl Live {
         for copy in &copies {
             self.board().record_choice(*copy, post, state, false, site);
         }
+        let changed = self.seq() - 1;
         if matches!(action.as_str(), "favorite" | "done" | "skip") {
-            self.clear_done(&copies).await;
+            self.clear_pressed(*message, &copies, Pressed::Choice { post: post.clone(), site: site.map(str::to_owned) }).await;
         }
-        Ok(self.state(self.seq() - 1))
+        Ok(self.state(changed))
+    }
+
+    /// Undo on the box that counts down a video or GIF: takes back the button that let it go, so its card is as before,
+    /// and the message stays in Telegram.
+    pub async fn undo_delete(&self, card: i64) -> Answer {
+        let before = self.seq();
+        let pressed = self.stop_waiting(card).ok_or_else(|| Refusal::Conflict("Too late: it has already left Telegram. The buttons on its card still take the choice back.".into()))?;
+        match pressed {
+            Pressed::Judged { post, site, before: said } => {
+                let mut board = self.board();
+                match said {
+                    Some(wrong) => board.record_wrong(card, &post, &site, wrong, false),
+                    None => board.record_unjudged(card, &post, &site),
+                }
+            }
+            Pressed::Choice { post, site } => {
+                // Skip leaves out every match of the card, one request each: they all come back
+                let mut posts = vec![(post, site)];
+                if let Some(row) = self.board().rows.get(&card) {
+                    let skipped = |found: &Match| found.state == Some(MatchState::Skipped);
+                    if row.matches.iter().any(|found| skipped(found) && (&found.post, &found.site) == (&posts[0].0, &posts[0].1)) {
+                        posts = row.matches.iter().filter(|found| skipped(found)).map(|found| (found.post.clone(), found.site.clone())).collect();
+                    }
+                }
+                for (post, site) in posts {
+                    self.choose(&ChooseRequest { message: card, post, action: "undo".into(), site: Site::Is(site) }).await?;
+                }
+            }
+        }
+        Ok(self.state(before))
     }
 
     /// The match's state once the site took the choice.
