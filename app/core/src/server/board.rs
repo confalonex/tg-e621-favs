@@ -31,11 +31,9 @@ pub(super) fn routes() -> Router<App> {
         .route("/api/different", post(different))
         .route("/api/same", post(same))
         .route("/api/keep", post(keep))
-        .route("/api/undo-delete", post(undo_delete))
         .route("/api/wrong", post(wrong))
         .route("/api/versions", get(versions))
         .route("/api/version", post(pick_version))
-        .route("/api/delete-unmatched", post(delete_unmatched))
         .route("/api/like", post(like))
         .route("/api/show-in-telegram", post(show_in_telegram))
 }
@@ -143,11 +141,6 @@ async fn same(State(app): State<App>, body: Bytes) -> Answer {
     app.live()?.same(message).map(Json).map_err(IntoResponse::into_response)
 }
 
-/// Takes back the deletes from Telegram still waiting: their messages stay, their cards kept in Telegram.
-async fn undo_delete(State(app): State<App>) -> Answer {
-    Ok(Json(app.live()?.undo_delete()))
-}
-
 /// Keeps a card's message in Telegram ("kept": true), or puts the card back where it was ("kept": false).
 async fn keep(State(app): State<App>, body: Bytes) -> Answer {
     const REFUSAL: &str = "Only a card still in Telegram can be kept. Reload the page.";
@@ -171,12 +164,6 @@ async fn pick_version(State(app): State<App>, body: Bytes) -> Answer {
     let message = message(&data, REFUSAL)?;
     let post = data.get("post").and_then(Value::as_str).ok_or_else(|| bad(REFUSAL))?;
     app.live()?.pick_version(message, post).await.map(Json).map_err(IntoResponse::into_response)
-}
-
-/// Deletes the messages of a card whose e621 match you called wrong, favoriting nothing.
-async fn delete_unmatched(State(app): State<App>, body: Bytes) -> Answer {
-    let message = message(&object(&body)?, "That card isn't on the page any more. Reload the page.")?;
-    app.live()?.delete_unmatched(message).await.map(Json).map_err(IntoResponse::into_response)
 }
 
 /// Says a card's match isn't your picture ("wrong": true), or is ("wrong": false); with "only": true, for that

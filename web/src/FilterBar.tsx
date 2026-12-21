@@ -1,6 +1,6 @@
 import type { Counts, Kind, Sort, State } from "./api";
 import Dropdown from "./Dropdown";
-import { kinds, number, sorts, tabs, type Filter } from "./view";
+import { countOf, kinds, number, sorts, tabs, type Filter } from "./view";
 
 interface Props {
   counts: Counts | undefined;
@@ -16,10 +16,6 @@ interface Props {
   onQuery: (query: string) => void;
   onSearch: (query: string) => void;
 }
-
-/** How many cards a tab holds: its outcomes added up, or every card in All. */
-const countOf = (counts: Counts | undefined, f: Filter) =>
-  counts ? (f === "all" ? Object.values(counts) : tabs[f].outcomes.map((o) => counts[o])).reduce((a, b) => a + b, 0) : null;
 
 /** The All card stands on the left, as tall as both rows. The first row: the main tabs, and under Manual review its Downloaded part, which shows only once that is open. The
  * second row: what was left out or went wrong. */

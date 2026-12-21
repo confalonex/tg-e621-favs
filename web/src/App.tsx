@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { copyOf, downloadedElsewhere, favoriteOnFa, likeTweet, skipOnFa, stopOnFa, undoDelete, type Row, type State } from "./api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { copyOf, downloadedElsewhere, favoriteOnFa, likeTweet, skipOnFa, stopOnFa, type Row, type State } from "./api";
 import ConnectBluesky from "./ConnectBluesky";
 import FaBar from "./FaBar";
 import FilterBar from "./FilterBar";
@@ -9,7 +9,7 @@ import Totals from "./Totals";
 import { useActions } from "./useActions";
 import { useBoard } from "./useBoard";
 import { useFaPicks, useLeftOut, useView } from "./useView";
-import { zipTabsOf } from "./view";
+import { countOf, zipTabsOf } from "./view";
 import { HistoryNote, PagedGrid, Wall } from "./Wall";
 import ZipBar from "./ZipBar";
 
@@ -42,31 +42,6 @@ function Banners({ offline, error, onDismiss, faPending }: {
         </p>
       )}
     </>
-  );
-}
-
-/** The messages about to leave Telegram, with an Undo, counting down the seconds the program reported. */
-export function DeletingToast({ deleting, onUndo }: { deleting: State["deleting"]; onUndo: () => void }) {
-  const [left, setLeft] = useState(0);
-  const waiting = (deleting?.length ?? 0) > 0;
-  // each answer of the program says again how long is left; the page counts down from there
-  useEffect(() => {
-    if (!deleting || deleting.length === 0) return;
-    const deadline = Date.now() + Math.max(...deleting.map((item) => item.left_ms));
-    const tick = () => setLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
-    tick();
-    const timer = window.setInterval(tick, 250);
-    return () => window.clearInterval(timer);
-  }, [deleting]);
-  if (!deleting || !waiting) return null;
-  const numbers = deleting.map((item) => `#${item.message}`).join(", ");
-  return (
-    <p className="banner toast toast-undo" role="status">
-      <span>
-        Deleting {numbers} from Telegram {left > 0 ? <>in <strong>{left} s</strong></> : "now"}
-      </span>
-      <button onClick={onUndo}>Undo</button>
-    </p>
   );
 }
 
@@ -120,7 +95,7 @@ function Cards({ view, actions, picks, byMessage, onLike }: {
           onWrong={actions.onWrong}
           onTakeOut={actions.onTakeOut}
           onPickVersion={actions.onPickVersion}
-          onDeleteUnmatched={actions.onDeleteUnmatched}
+          onHold={view.onHold}
           onLike={onLike}
         />
       ))}
@@ -173,11 +148,25 @@ function Board({ state, offline, rows, view, actions, picks, setFaPicked, byMess
   );
 }
 
+/** Goes to All when the last card of the open tab leaves it. A search stays, as it shows no tab, and so does a card
+ * open in the large view until it closes. */
+function useLeaveEmptyTab(state: State | null, { filter, searched, held, onFilter }: Pick<View, "filter" | "searched" | "held" | "onFilter">) {
+  const before = useRef<{ filter: View["filter"]; count: number | null }>({ filter, count: null });
+  const count = countOf(state?.counts, filter);
+  useEffect(() => {
+    if (held) return;
+    const emptied = before.current.filter === filter && (before.current.count ?? 0) > 0 && count === 0;
+    before.current = { filter, count };
+    if (emptied && filter !== "all" && !searched) onFilter("all");
+  }, [filter, count, searched, held, onFilter]);
+}
+
 /** The board of one chat: the toolbar, the totals, and the cards of the chosen tab. */
 export default function App() {
   const { state, rows, setRows, offline, workers, setWorkers, take } = useBoard();
   const actions = useActions(rows, setRows, take);
   const view = useView(rows, setRows, actions.setError);
+  useLeaveEmptyTab(state, view);
   const { leftOut, keepLeftOut, onToggle } = useLeftOut();
   const { faPicked, setFaPicked, onFaToggle } = useFaPicks();
   const [connecting, setConnecting] = useState(false);
@@ -197,7 +186,6 @@ export default function App() {
       <Toolbar state={state} offline={offline} workers={workers} onWorkers={setWorkers} act={actions.act} />
       <Banners offline={offline} error={actions.error} onDismiss={() => actions.setError(null)}
                faPending={actions.faPending} />
-      <DeletingToast deleting={state?.deleting} onUndo={() => void act(() => undoDelete())} />
 
       <BoardHead state={state} view={view} />
       <Board state={state} offline={offline} rows={rows} view={view} actions={actions} picks={picks}

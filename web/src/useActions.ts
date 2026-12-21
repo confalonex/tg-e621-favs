@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { choose, deleteDuplicate, deleteUnmatched, keepCard, markDifferent, markSame, markWrong, messageOf, openOnFa, pickVersion, predict, zipOf, zipSelection, type Choice, type Match, type Row, type State } from "./api";
+import { choose, deleteDuplicate, keepCard, markDifferent, markSame, markWrong, messageOf, openOnFa, pickVersion, predict, zipOf, zipSelection, type Choice, type Match, type Row, type State } from "./api";
 import type { ZipTab } from "./view";
 
 /** A favorite, skip or undo on a card. `faPending` is true while the Fur Affinity window works on a favorite; no
@@ -99,12 +99,8 @@ export function useActions(rows: Row[], setRows: Dispatch<SetStateAction<Row[]>>
     [act],
   );
 
-  const onDeleteUnmatched = useCallback((message: number) => {
-    if (window.confirm(`Delete message #${message} from Telegram without favoriting anything? The card keeps a copy of ` +
-                       "the picture, but the message doesn't come back.")) void act(() => deleteUnmatched(message));
-  }, [act]);
   const onPickVersion = useCallback((message: number, post: string) => void act(() => pickVersion(message, post)), [act]);
 
   return { error, setError, faPending, act, onChoose, onDownload, onOpenOnFa, onDeleteDuplicate, onDifferent, onSame,
-           onKeep, onWrong, onTakeOut, onPickVersion, onDeleteUnmatched };
+           onKeep, onWrong, onTakeOut, onPickVersion };
 }

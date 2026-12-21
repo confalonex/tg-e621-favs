@@ -155,7 +155,7 @@ pub fn choice_of(row: &Map<String, Value>) -> Option<Map<String, Value>> {
 /// (site, post) of one match; the site is None for e621.
 pub type PostKey = (Option<String>, String);
 
-/// (site, post) → Skipped or Undone for the posts last turned down on the page, read from `results_path`, so a
+/// (site, post) → Skipped, Undone or WouldFavorite (a choice taken back) for the posts last turned down on the page, read from `results_path`, so a
 /// terminal --apply doesn't favorite them when another message finds them again.
 pub fn refused_posts(results_path: &Path) -> io::Result<HashMap<PostKey, MatchState>> {
     let mut refused = HashMap::new();
@@ -195,6 +195,7 @@ pub fn note_choice(refused: &mut HashMap<PostKey, MatchState>, matches: &[PostKe
         match state {
             Some("skipped") => refused.insert((site.clone(), found_post.clone()), MatchState::Skipped),
             Some("undone") => refused.insert((site.clone(), found_post.clone()), MatchState::Undone),
+            Some("would_favorite") => refused.insert((site.clone(), found_post.clone()), MatchState::WouldFavorite),
             _ => refused.remove(&(site.clone(), found_post.clone())),
         };
     }

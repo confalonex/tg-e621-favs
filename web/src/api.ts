@@ -135,8 +135,6 @@ export interface State {
   nuking: boolean;
   /** A Bluesky account is connected, so its posts can be liked. */
   bluesky?: boolean;
-  /** Messages that leave Telegram unless you press Undo, and the milliseconds left. */
-  deleting?: { message: number; left_ms: number }[];
 }
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="token"]')?.content ?? "";
@@ -265,9 +263,7 @@ export async function fetchVersions(message: number): Promise<string[]> {
 /** Makes the picked version the card's match and favorites it; its message then leaves Telegram. */
 export const pickVersion = (message: number, post: string) => send("/api/version", { message, post });
 /** Deletes the messages of a card whose e621 match you called wrong, favoriting nothing. */
-export const deleteUnmatched = (message: number) => send("/api/delete-unmatched", { message });
 /** Takes back the deletes from Telegram still waiting: their messages stay, kept in Telegram. */
-export const undoDelete = () => send("/api/undo-delete", {});
 export const likeTweet = (message: number, url: string, liked: boolean) => send("/api/like", { message, url, liked });
 export const showInTelegram = (message: number) => send("/api/show-in-telegram", { message });
 /** `site` tells an e621 post (undefined) from a Fur Affinity one with the same number. */
@@ -416,7 +412,7 @@ export function sortRows(rows: Row[], sort: Sort, copiesOf: Map<number, number[]
 }
 
 const outcomeOrder: MatchState[] = ["favorited", "would_favorite", "already", "skipped", "undone"];
-const stateAfter: Record<Choice, MatchState> = { favorite: "favorited", skip: "skipped", undo: "undone", done: "already" };
+const stateAfter: Record<Choice, MatchState> = { favorite: "favorited", skip: "skipped", undo: "would_favorite", done: "already" };
 
 /** In your favorites, but maybe another version of the picture: the message stays in Telegram and the card waits in
  * To review until you say it is your picture. Mirrors outcomes.unconfirmed. */
@@ -429,7 +425,7 @@ const saved = (m: Match): boolean => (m.state === "favorited" || m.state === "al
 /** Whether a match counts towards the card's outcome. A Fur Affinity match still to favorite doesn't, once the
  * picture is in your e621 favorites. */
 const counts = (m: Match, inFavorites: boolean): boolean =>
-  !m.wrong && !(m.site === "furaffinity" && m.state === "would_favorite" && inFavorites);
+  (!m.wrong || m.state === "skipped") && !(m.site === "furaffinity" && m.state === "would_favorite" && inFavorites);
 
 /** A card's outcome from its matches; mirrors outcomes.outcome_of. */
 function outcomeOf(matches: Match[]): Outcome {

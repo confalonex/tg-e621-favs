@@ -7,17 +7,19 @@ export type OnWrong = (message: number, post: string, site: Match["site"], wrong
 
 const choicesFor: Partial<Record<Outcome, Choice[]>> = {
   would_favorite: ["favorite", "skip"],
-  skipped: ["favorite"],
-  undone: ["favorite"],
+  skipped: ["favorite", "undo"],
+  undone: ["favorite", "skip"],
   favorited: ["undo"],
+  already: ["undo"],
 };
 
 /** The choices a match offers. A Fur Affinity favorite made on the site by hand is recorded with one click, without
  * opening anything. */
 function choicesOf(m: Match): Choice[] {
   const state = m.state ?? "would_favorite";
-  // A match you said isn't your picture is neither added nor skipped: Find the right version picks the post instead.
-  if (m.wrong) return (choicesFor[state] ?? []).filter((action) => action === "undo");
+  // A match you said isn't your picture is never added: Find the right version picks the post instead, and Skip lets
+  // the message go.
+  if (m.wrong) return state === "skipped" || state === "favorited" ? ["undo"] : ["skip"];
   return [...(choicesFor[state] ?? []), ...(onFa(m) && state === "would_favorite" ? ["done" as const] : [])];
 }
 
@@ -34,7 +36,9 @@ function choiceText(action: Choice, m: Match, sameSite: boolean): { label: strin
       ? { label: `Favorite on FA${which} ↗`, title: "Opens the Fur Affinity window and adds this submission to your FA favorites" }
       : { label: `Favorite on e621${which}`, title: "Adds this post to your e621 favorites" },
     skip: { label: `Skip ${site}${which}`, title: `Leaves this ${site} match out: it is never favorited, and the message is deleted from Telegram like a favorited one` },
-    undo: { label: `Undo ${site} favorite${which}`, title: `Removes it from your ${site} favorites. A deleted message does not come back` },
+    undo: m.state === "already"
+      ? { label: `Back to review${which}`, title: `The card waits for Add or Skip again. The post was in your ${site} favorites before, and stays there` }
+      : { label: `Undo ${site} favorite${which}`, title: `Removes it from your ${site} favorites, and the card waits for Add or Skip again. A deleted message does not come back` },
     done: { label: `Did it on FA${which}`, title: "Records it as already in your FA favorites without opening anything, after you pressed +Fav on the site yourself" },
   };
   return texts[action];
@@ -121,13 +125,28 @@ function variantEntries(c: Card, matches: Match[], targets: Match[]): Entry[] {
   }));
 }
 
-/** Undo and "did it on FA" on one match. */
-function actionEntries(c: Card, matches: Match[], m: Match): Entry[] {
-  const sameSite = matches.filter((other) => onFa(other) === onFa(m)).length > 1;
-  return choicesOf(m).filter((action) => action === "undo" || action === "done").map((action) => ({
-    key: `${m.post}-${action}`, ...choiceText(action, m, sameSite), next: c.inViewer && action !== "undo",
-    run: () => c.onChoose(c.message, m.post, m.site, action),
-  }));
+const sharesSite = (matches: Match[], m: Match) => matches.filter((other) => onFa(other) === onFa(m)).length > 1;
+
+/** "Did it on FA" on one match. */
+function doneEntry(c: Card, matches: Match[], m: Match): Entry[] {
+  if (!offers(m, "done")) return [];
+  return [{ key: `${m.post}-done`, ...choiceText("done", m, sharesSite(matches, m)), next: c.inViewer,
+            run: () => c.onChoose(c.message, m.post, m.site, "done") }];
+}
+
+/** Takes back a favorite, one button for each. A skip has its own button, and a match in your favorites that may be
+ * another version already asks. */
+function UndoFavorites({ c, matches }: { c: Card; matches: Match[] }) {
+  const undone = matches.filter((m) => offers(m, "undo") && (m.state === "favorited" || (m.state === "already" && !asks(c, m))));
+  return undone.map((m) => {
+    const { label, title } = choiceText("undo", m, sharesSite(matches, m));
+    return (
+      <button key={keyOf(m, "undo")} className="pen pen-undo" title={title}
+              onClick={() => c.onChoose(c.message, m.post, m.site, "undo")}>
+        {label}
+      </button>
+    );
+  });
 }
 
 /** Skipping one site's match only, when Skip would leave out several. */
@@ -190,8 +209,19 @@ function SkipButton({ c, skippable }: { c: Card; skippable: Match[] }) {
   );
 }
 
+/** Takes back a Skip: the card waits for Add or Skip again. */
+function UndoSkipButton({ c, skipped }: { c: Card; skipped: Match[] }) {
+  if (skipped.length === 0) return null;
+  return (
+    <button className="pen pen-undo" title="Takes the skip back: the card waits for Add or Skip again. A deleted message does not come back"
+            onClick={() => skipped.forEach((m) => c.onChoose(c.message, m.post, m.site, "undo"))}>
+      Undo skip
+    </button>
+  );
+}
+
 /** What a card asks. Add favorites the likeliest match on each site (e621 and Fur Affinity); Skip leaves the picture
- * out; Other lists the near-identical variants, to add one of them instead; "…" holds the rest (undo, "did it on FA"
+ * out, and Undo skip takes that back; Other lists the near-identical variants, to add one of them instead; a favorite has its own undo; "…" holds the rest ("did it on FA"
  * when the Fur Affinity window fails, one site's skip, "wrong match"). On a match already in your favorites that may
  * be another version, Add becomes "Same picture" and Skip "Not the same picture". */
 export default function Choices({ message, matches, faPending, onChoose, onWrong, inViewer = false }: {
@@ -207,15 +237,18 @@ export default function Choices({ message, matches, faPending, onChoose, onWrong
   const targets = targetsOf(c, matches);
   const skippable = matches.filter((m) => asks(c, m) || offers(m, "skip"));
   const others = variantEntries(c, matches, targets);
-  const wrong = onWrong ? matches.filter((m) => m.state !== "gone" && !asks(c, m)) : [];
+  // a wrong match you skipped only offers Undo skip, which brings the rest back
+  const wrong = onWrong ? matches.filter((m) => m.state !== "gone" && !asks(c, m) && !(m.wrong && m.state === "skipped")) : [];
   // Only the likeliest match keeps its own "wrong match" button; the others wait in "…".
   const more = [...wrong.slice(1).map((m) => wrongEntry(c, m)),
-                ...matches.flatMap((m) => [...actionEntries(c, matches, m), ...skipEntry(c, m, skippable)])];
+                ...matches.flatMap((m) => [...doneEntry(c, matches, m), ...skipEntry(c, m, skippable)])];
 
   return (
     <span className="choices">
       <AddButton c={c} targets={targets} />
       <SkipButton c={c} skippable={skippable} />
+      <UndoSkipButton c={c} skipped={matches.filter((m) => m.state === "skipped")} />
+      <UndoFavorites c={c} matches={matches} />
       {wrong.slice(0, 1).map((m) => <WrongButton key={keyOf(m, "wrong")} c={c} m={m} several={matches.length > 1} />)}
       {others.length > 0 && <Menu name="Other" entries={others} />}
       {more.length > 0 && <Menu name="…" label="More options" entries={more} />}

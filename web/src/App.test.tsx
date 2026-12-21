@@ -34,22 +34,6 @@ const pick = (label: string, option: string) => {
 };
 
 describe("App", () => {
-  it("counts down a delete from Telegram, and Undo takes it back", async () => {
-    vi.useFakeTimers();
-    const board = state({ rows: [row(4)], deleting: [{ message: 4, left_ms: 3000 }] });
-    const fetch = program(board, { "/api/undo-delete": () => json(state({ deleting: [] })) });
-    render(<App />);
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    const toast = screen.getByRole("status", { name: "" });
-    expect(toast.textContent).toContain("Deleting #4 from Telegram in 3 s");
-    await act(() => vi.advanceTimersByTimeAsync(1000));
-    expect(toast.textContent).toContain("in 2 s");
-    fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(sent(fetch, "/api/undo-delete")).toEqual([{}]);
-    expect(screen.queryByText(/Deleting #4/)).toBeNull();
-  });
-
   it("shows empty sheets while it loads, then says how to start", async () => {
     program(state());
     render(<App />);
@@ -182,7 +166,7 @@ describe("App", () => {
       row(1, "would_favorite", { matches: [fa("70")] }),
       row(2, "would_favorite", { matches: [fa("71")] }),
       row(3, "would_favorite", { matches: [match("7")] }),
-    ] }, { would_favorite: 3 }), { "/api/fa-favorite": json(state()), "/api/fa-skip": json(state()) });
+    ] }, { would_favorite: 3 }), { "/api/fa-favorite": json(state({}, { would_favorite: 3 })), "/api/fa-skip": json(state({}, { would_favorite: 3 })) });
     render(<App />);
     await screen.findAllByRole("article");
     fireEvent.click(tab("To review"));
@@ -217,6 +201,41 @@ describe("App", () => {
     expect(sheets()).toEqual(["Message 2: No match"]);
     fireEvent.click(tab("Skipped"));
     expect(await screen.findByText("Nothing marked “Skipped” among the 2 shown.")).toBeTruthy();
+  });
+
+  it("goes to All when the last card of the open tab leaves it", async () => {
+    const counts = state().counts;
+    const card = row(4, "skipped", { matches: [match("7", { state: "skipped" })] });
+    program(state({ rows: [card], counts: { ...counts, skipped: 1 } }), {
+      "/api/choose": () => json(state({ rows: [{ ...card, seq: 9, outcome: "would_favorite", matches: [match("7")] }],
+                                        counts: { ...counts, would_favorite: 1 } })),
+    });
+    render(<App />);
+    await screen.findByRole("article");
+    fireEvent.click(tab("Skipped"));
+    expect(tab("Skipped").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(await screen.findByRole("button", { name: "Undo skip" }));
+    await waitFor(() => expect(tab("All").getAttribute("aria-pressed")).toBe("true"));
+    expect(screen.getByRole("article", { name: "Message 4: To review" })).toBeTruthy();
+  });
+
+  it("keeps the large view open on a card that a choice moves to another tab, until you close it", async () => {
+    const counts = state().counts;
+    const card = row(4, "would_favorite", { images: ["/thumb/4"], matches: [match("7")] });
+    program(state({ rows: [card], counts: { ...counts, would_favorite: 1 } }), {
+      "/api/wrong": () => json(state({ rows: [{ ...card, seq: 9, outcome: "no_match", matches: [match("7", { wrong: true })] }],
+                                       counts: { ...counts, no_match: 1 } })),
+    });
+    render(<App />);
+    await screen.findByRole("article");
+    fireEvent.click(tab("To review"));
+    fireEvent.click(screen.getByRole("button", { name: "Show the pictures of message 4 larger" }));
+    const viewer = screen.getByRole("dialog", { name: "Both pictures, larger" });
+    fireEvent.click(within(viewer).getByRole("button", { name: "Wrong match" }));
+    expect(await within(viewer).findByRole("button", { name: "Find the right version" })).toBeTruthy();
+    expect(tab("To review").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(viewer).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(tab("All").getAttribute("aria-pressed")).toBe("true"));
   });
 
   it("asks once for every card, so All and each tab show the older cards too", async () => {

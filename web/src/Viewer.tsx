@@ -424,16 +424,12 @@ export function Copies({ mine, copies, onTakeOut, onClose }: {
 
 /** Your picture beside the e621 versions of the post its card found, that post too in case Wrong match was a
  * mistake, to pick the one that is your picture. */
-export function Versions({ mine, message, post, onPick, onKeep, onDelete, onClose }: {
+export function Versions({ mine, message, post, onPick, onClose }: {
   mine?: string;
   message: number;
   /** The post you said isn't your picture. */
   post: string;
   onPick: (post: string) => void;
-  /** None of them: keeps the message in Telegram for good. */
-  onKeep?: () => void;
-  /** None of them: deletes the message from Telegram with nothing favorited, after asking. */
-  onDelete?: () => void;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -464,21 +460,9 @@ export function Versions({ mine, message, post, onPick, onKeep, onDelete, onClos
         {problem ?? (found === null
           ? "Asking e621 for the other versions…"
           : posts.every((other) => other === post)
-            ? `e621 links no other version to #${post}. Pick it if Wrong match was a mistake; else the message stays in Telegram: Keep it, or leave it for later.`
-            : "Pick the version that is your picture: it goes in your favorites and the message leaves Telegram.")}
+            ? `e621 links no other version to #${post}. Pick it if Wrong match was a mistake; else close this window and choose Skip or Keep on the card.`
+            : "Pick the version that is your picture: the card goes back to To review with it. If none is, close this window and choose Skip or Keep on the card.")}
       </p>
-      {found !== null && (onKeep || onDelete) && (
-        <p className="compare-actions">
-          <span>None of these:</span>
-          <CloseThen title="The message stays in Telegram for good, and the card goes to Kept" close={close} run={onKeep}>
-            Keep in Telegram
-          </CloseThen>
-          <CloseThen className="compare-delete" title="Deletes the message from Telegram with nothing favorited, after asking"
-                     close={close} run={onDelete}>
-            Delete from Telegram
-          </CloseThen>
-        </p>
-      )}
       <div className="viewer-pics" style={{ gridTemplateColumns: `repeat(${posts.length + 1}, minmax(0, 1fr))` }}>
         <figure>
           <span className="pic-frame">
@@ -492,7 +476,7 @@ export function Versions({ mine, message, post, onPick, onKeep, onDelete, onClos
               <img src={`/e621/${other}?size=large`} alt={`e621 #${other}, larger`} />
             </span>
             <figcaption>e621 #{other}{other === post && " · the match found"}</figcaption>
-            <CloseThen title={`Adds e621 #${other} to your favorites and deletes the message from Telegram`}
+            <CloseThen title={`Makes e621 #${other} the card's match, which then waits for Add or Skip`}
                        close={close} run={() => onPick(other)}>
               This one
             </CloseThen>
@@ -517,13 +501,15 @@ interface Props {
   /** The card's choice buttons, shown under the pictures. One marked `data-next` also opens the card after, if
    * there is one, once its own click is done. */
   actions?: ReactNode;
+  /** Other buttons about the message in Telegram, shown beside Show in Telegram. */
+  telegram?: ReactNode;
   onClose: () => void;
 }
 
 /** A click on the backdrop closes the dialog; a choice marked `data-next` also opens the next card. */
 function clickIn(event: MouseEvent, dialog: HTMLDialogElement | null) {
   if (event.target === dialog) dialog.close();
-  else if ((event.target as Element).closest(".viewer-actions [data-next]")) stepTo(dialog, 1);
+  else if ((event.target as Element).closest(".viewer-actions [data-next], .viewer-telegram [data-next]")) stepTo(dialog, 1);
 }
 
 /** Your picture beside what the card found, or the one of them there is. */
@@ -543,7 +529,7 @@ function Pictures({ mine, match, matches, video, gone }: Pick<Props, "mine" | "m
 }
 
 /** Both pictures of a card, larger, in a modal dialog. */
-export default function Viewer({ mine, match, matches = [], video, gone = false, message, actions, onClose }: Props) {
+export default function Viewer({ mine, match, matches = [], video, gone = false, message, actions, telegram, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   useModalZoom(dialog);
   useEffect(() => fetchNext(dialog.current), []);
@@ -565,7 +551,7 @@ export default function Viewer({ mine, match, matches = [], video, gone = false,
       <button className="viewer-close" onClick={() => dialog.current?.close()} aria-label="Close">
         ✕
       </button>
-      <ShowInTelegram message={message} />
+      <ShowInTelegram message={message}>{telegram}</ShowInTelegram>
       <TogetherContext.Provider value={together}>
         <Pictures mine={mine} match={match} matches={matches} video={video} gone={gone} />
       </TogetherContext.Provider>

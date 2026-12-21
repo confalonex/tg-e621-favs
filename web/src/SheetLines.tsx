@@ -117,11 +117,11 @@ function OutcomeLine({ row, found: { main, tweet } }: { row: Row; found: Found }
 }
 
 /** How the likeliest match was found, and whether it is your picture. */
-function MainNotes({ main }: { main: Match }) {
+function MainNotes({ main, deleted }: { main: Match; deleted?: boolean }) {
   return (
     <>
       <p className="muted">{how(main)}</p>
-      {main.wrong && <p>Not your picture: the message stays in Telegram</p>}
+      {main.wrong && <p>Not your picture{deleted || main.state === "skipped" ? "" : ": the message stays in Telegram"}</p>}
       {unconfirmed(main) && <p>In your favorites, but is it your picture? The message stays in Telegram until you say</p>}
       {main.auto && <AutoLine match={main} />}
     </>
@@ -167,7 +167,7 @@ function Summary({ row, found }: { row: Row; found: Found }) {
       <Heading row={row} />
       {row.deleted && <p><strong>Deleted from Telegram</strong></p>}
       <OutcomeLine row={row} found={found} />
-      {main && <MainNotes main={main} />}
+      {main && <MainNotes main={main} deleted={row.deleted} />}
       {main?.fit && isMoving(row) && <FitLine fit={main.fit} seconds={row.seconds} />}
       {tweet && <p className="muted">{tweetHow(tweet)}</p>}
       <InFavoritesNote main={main} />

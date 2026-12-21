@@ -316,7 +316,7 @@ impl Board {
         }
     }
 
-    /// A new check of a message keeps when it was chosen and whether it was kept.
+    /// A new check of a message keeps when it was chosen, whether it was kept, and the skip of a wrong match.
     fn keep_earlier(&self, row: &mut Row) {
         let before = self.rows.get(&row.message);
         if row.chosen.is_none() {
@@ -324,6 +324,13 @@ impl Board {
         }
         if row.kept.is_none() && before.is_some_and(|before| before.kept == Some(true)) {
             row.kept = Some(true);
+        }
+        // a skip said on a match you called wrong is known to this card alone
+        for found in &mut row.matches {
+            let skipped = |old: &Match| old.post == found.post && old.site == found.site && old.wrong == Some(true) && old.state == Some(MatchState::Skipped);
+            if before.is_some_and(|before| before.matches.iter().any(skipped)) {
+                found.state = Some(MatchState::Skipped);
+            }
         }
     }
 
@@ -417,16 +424,20 @@ impl Board {
         let Some(row) = self.rows.get_mut(&message) else { return };
         let mut chosen = false;
         for found in row.matches.iter_mut().filter(|found| found.post == post && site.matches(found)) {
-            found.state = Some(state);
+            let was = found.state.replace(state);
+            found.auto = auto.then_some(true);
+            chosen = true;
+            // skipping a match you called wrong lets this message go, and says nothing of the post for other messages
+            if found.wrong == Some(true) && (state == MatchState::Skipped || was == Some(MatchState::Skipped)) {
+                continue;
+            }
             let key = (found.site.clone(), found.post.clone());
             let mut refused = lock(&self.choices.refused);
-            if matches!(state, MatchState::Skipped | MatchState::Undone) {
+            if matches!(state, MatchState::Skipped | MatchState::Undone | MatchState::WouldFavorite) {
                 refused.insert(key, state);
             } else {
                 refused.remove(&key);
             }
-            found.auto = auto.then_some(true);
-            chosen = true;
         }
         if chosen {
             self.choices_made += 1;
@@ -466,12 +477,17 @@ impl Board {
         }
     }
 
-    /// Marks the message's match for the post on the site as not your picture, or as your picture.
+    /// Marks the message's match for the post on the site as not your picture, or as your picture. A Skip said before is
+    /// taken back: the card goes to Manual review, or waits for Add or Skip.
     pub fn set_wrong(&mut self, message: i64, post: &str, site: &Option<String>, wrong: bool) {
         lock(&self.choices.wrong).insert((message, site.clone(), post.to_owned()), wrong);
         let Some(row) = self.rows.get_mut(&message) else { return };
         for found in row.matches.iter_mut().filter(|found| found.post == post && found.site == *site) {
             mark_wrong(found, wrong);
+            if found.state == Some(MatchState::Skipped) {
+                found.state = Some(MatchState::WouldFavorite);
+                lock(&self.choices.refused).insert((site.clone(), post.to_owned()), MatchState::WouldFavorite);
+            }
         }
         self.refresh(message);
     }
@@ -537,13 +553,15 @@ impl Board {
         self.set_state(message, post, state, auto, &Site::Is(site.map(str::to_owned)));
     }
 
-    /// Makes `post`, a version you picked, the card's only match, and keeps the card so in results.jsonl.
+    /// Makes `post`, a version you picked, the card's only match, waiting for Add or Skip, and keeps the card so in
+    /// results.jsonl.
     /// `still`: the message is a video or GIF and the version is a still picture, so the message stays in Telegram.
     pub fn record_version(&mut self, message: i64, post: &str, still: bool) {
         let Some(mut row) = self.rows.get(&message).cloned() else { return };
         let mut chosen = crate::searches::new_match(post.to_owned(), Via::Chosen, 0.0, true, None);
         chosen.score = None;
         chosen.mine = Some(true);
+        chosen.state = Some(MatchState::WouldFavorite);
         chosen.fit = still.then(|| crate::types::Fit { moving: false, ..Default::default() });
         row.matches = vec![chosen];
         row.closest = None;
@@ -553,6 +571,11 @@ impl Board {
         }
         // A "wrong" said before on this post would be given back to it by every refresh and every restart.
         self.record_wrong(message, post, &None, false, true);
+    }
+
+    /// Whether you took back a choice on this post: it waits for you alone, and nothing favorites it by itself.
+    pub fn taken_back(&self, post: &str, site: Option<&str>) -> bool {
+        lock(&self.choices.refused).get(&(site.map(str::to_owned), post.to_owned())) == Some(&MatchState::WouldFavorite)
     }
 
     /// The state of the message's match for this post on this site (None for e621).

@@ -1,4 +1,4 @@
-import { downloadedElsewhere, faWaiting, hasNumber, kindOf, rowsFor, sortRows, zipped, type Kind, type Outcome, type Row, type Sort } from "./api";
+import { downloadedElsewhere, faWaiting, hasNumber, kindOf, rowsFor, sortRows, zipped, type Counts, type Kind, type Outcome, type Row, type Sort } from "./api";
 
 export const number = new Intl.NumberFormat();
 
@@ -15,6 +15,10 @@ export const tabs: Record<Exclude<Filter, "all">, { label: string; outcomes: Out
   failed: { label: "Failed", outcomes: ["failed"] },
   undone: { label: "Undone", outcomes: ["undone"] },
 };
+
+/** How many cards a tab holds: its outcomes added up, or every card in All. */
+export const countOf = (counts: Counts | undefined, f: Filter) =>
+  counts ? (f === "all" ? Object.values(counts) : tabs[f].outcomes.map((o) => counts[o])).reduce((a, b) => a + b, 0) : null;
 
 export type ZipTab = keyof typeof zipped;
 /** The outcomes of a tab that download as a zip; none in All. */

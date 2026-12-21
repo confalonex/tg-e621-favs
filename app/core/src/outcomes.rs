@@ -116,7 +116,8 @@ impl AutoRule {
     pub fn done_with(&self, matches: &[Match], missed: i64, skips: bool) -> bool {
         use MatchState::*;
         let finished: &[MatchState] = if skips { &[Favorited, Already, Skipped] } else { &[Favorited, Already] };
-        if matches.iter().any(|found| found.wrong == Some(true)) {
+        // one you called wrong and then skipped is settled: you chose to let the message go with nothing favorited
+        if matches.iter().any(|found| found.wrong == Some(true) && found.state != Some(Skipped)) {
             return false;
         }
         let saves = |found: &Match| !found.still() || found.state == Some(Skipped);
@@ -133,14 +134,14 @@ impl AutoRule {
     }
 
     /// The row's outcome: its most important match state, or Twitter when only X or Bluesky has the image. A match
-    /// you said isn't your picture doesn't count, so a card with only such matches has none. An unconfirmed() one
+    /// you said isn't your picture doesn't count until you skip it, so a card with only such matches has none. An unconfirmed() one
     /// waits for your yes, unless another match already saved the picture.
     pub fn outcome_of(&self, matches: &[Match], tweets: &[Tweet]) -> Outcome {
         use MatchState::*;
         let asking = !matches.iter().any(|found| self.saved(found));
         let states: Vec<MatchState> = matches
             .iter()
-            .filter(|found| found.wrong != Some(true))
+            .filter(|found| found.wrong != Some(true) || found.state == Some(Skipped))
             .filter(|found| found.state != Some(WouldFavorite) || self.waits(found, matches))
             .filter_map(|found| {
                 if asking && self.unconfirmed(found) { Some(WouldFavorite) } else { found.state }

@@ -146,8 +146,9 @@ impl ChooseRequest {
 fn allowed(action: &str) -> Option<&'static [MatchState]> {
     match action {
         "favorite" => Some(&[MatchState::WouldFavorite, MatchState::Skipped, MatchState::Undone]),
-        "skip" | "done" => Some(&[MatchState::WouldFavorite]),
-        "undo" => Some(&[MatchState::Favorited]),
+        "skip" => Some(&[MatchState::WouldFavorite, MatchState::Undone]),
+        "done" => Some(&[MatchState::WouldFavorite]),
+        "undo" => Some(&[MatchState::Favorited, MatchState::Already, MatchState::Skipped]),
         _ => None,
     }
 }
@@ -275,7 +276,7 @@ impl Live {
             (of, original_here) = self.duplicate_of(message)?;
         }
         self.delete_message(message).await.map_err(|error| Refusal::BadGateway(format!("Telegram didn't delete it: {error:#}")))?;
-        self.notice(format!("Deleting message #{message} from Telegram, a duplicate of #{of}."));
+        self.notice(format!("Deleted message #{message} from Telegram, a duplicate of #{of}."));
         Ok(self.state(before.max(self.seq() - 1)))
     }
 
@@ -384,16 +385,16 @@ impl Live {
         Ok(if posts.is_empty() { vec![post] } else { posts })
     }
 
-    /// The version you picked for a card: it becomes the card's match, goes in your e621 favorites, and the message
-    /// leaves Telegram like any favorited one, with the other messages that hold the same post.
+    /// The version you picked for a card: it becomes the card's match, on every message of the card, and waits for Add
+    /// or Skip. Nothing is favorited yet.
     pub async fn pick_version(&self, message: i64, post: &str) -> Answer {
         if post.is_empty() || !post.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(bad("That isn't an e621 post number."));
         }
         let (same, moving) = {
             let board = self.board();
-            let Some(row) = board.rows.get(&message).filter(|row| row.deleted != Some(true)) else {
-                return Err(bad("Only a card still in Telegram can take another version. Reload the page."));
+            let Some(row) = board.rows.get(&message) else {
+                return Err(bad("That card isn't on the board any more. Reload the page."));
             };
             let same = row.matches.iter().any(|found| found.site.is_none() && found.wrong == Some(true) && found.post == post);
             (same, is_moving(row))
@@ -406,47 +407,16 @@ impl Live {
         }
         // a still picture of a video or GIF doesn't save the animation; when e621 can't tell, it counts as one
         let still = moving && !matches!(self.services.e621.post(post).await, Ok(Some(found)) if crate::e621::motion_of(&found).moving);
-        let state = self.state_after("favorite", post, false).await?;
         let before = self.seq();
-        let copies = {
-            let mut board = self.board();
-            // every message of the card you called wrong takes the version, not only the one whose button you pressed
-            let wrong = board.rows.get(&message).and_then(|row| row.matches.iter().find(|found| found.site.is_none() && found.wrong == Some(true)).map(|found| found.post.clone()));
-            let card = wrong.map_or_else(|| vec![message], |wrong| board.copies(message, &wrong, None));
-            for number in card {
-                board.record_version(number, post, still);
-            }
-            let copies = board.copies(message, post, None);
-            for copy in &copies {
-                board.record_choice(*copy, post, state, false, None);
-            }
-            copies
-        };
-        self.clear_done(&copies).await;
-        Ok(self.state(before))
-    }
-
-    /// Deletes from Telegram, favoriting nothing, the messages of a card whose e621 match you called wrong, when no
-    /// version of it is your picture. Only pictures: the card keeps a copy of each, as of any deleted message.
-    pub async fn delete_unmatched(&self, message: i64) -> Answer {
-        let messages = {
-            let board = self.board();
-            let row = board.rows.get(&message).filter(|row| row.deleted != Some(true) && row.kept != Some(true));
-            let wrong = row.and_then(|row| row.matches.iter().find(|found| found.site.is_none() && found.wrong == Some(true)));
-            let (Some(row), Some(wrong)) = (row, wrong) else {
-                return Err(bad("Only a card in Telegram whose e621 match you called wrong can be deleted like that. Reload the page."));
-            };
-            if is_moving(row) {
-                return Err(bad("Only a frame of a video or GIF would be kept, so it isn't deleted without a favorite."));
-            }
-            board.copies(message, &wrong.post, None)
-        };
-        let before = self.seq();
-        for number in &messages {
-            self.delete_message(*number).await.map_err(|error| Refusal::BadGateway(format!("Telegram didn't delete #{number}: {error:#}")))?;
+        let mut board = self.board();
+        // every message of the card you called wrong takes the version, not only the one whose button you pressed
+        let wrong = board.rows.get(&message).and_then(|row| row.matches.iter().find(|found| found.site.is_none() && found.wrong == Some(true)).map(|found| found.post.clone()));
+        let card = wrong.map_or_else(|| vec![message], |wrong| board.copies(message, &wrong, None));
+        for number in card {
+            board.record_version(number, post, still);
         }
-        self.notice(format!("Deleting {} from Telegram, with nothing favorited.", plural(messages.len(), "message", "messages")));
-        Ok(self.state(before.max(self.seq() - 1)))
+        drop(board);
+        Ok(self.state(before))
     }
 
     /// Likes (`liked`) or unlikes the Bluesky or X post `url` that a card found.
@@ -528,22 +498,37 @@ impl Live {
 
     // --- choosing ----------------------------------------------------------------------------------
 
-    /// Favorites, skips, undoes or (Fur Affinity only) marks done a match, on every card holding that post.
+    /// Favorites, skips or (Fur Affinity only) marks done a match, or takes that choice back ("undo"), on every card
+    /// holding that post. Taken back, the match waits for Add or Skip again. Only a favorite made here leaves your
+    /// favorites: a post that was there before stays there.
     pub async fn choose(&self, request: &ChooseRequest) -> Answer {
         let ChooseRequest { message, post, action, site } = request;
-        let on_fa = {
+        let (on_fa, was) = {
             let board = self.board();
-            let found = match_in(board.rows.get(message), post, site).filter(|found| allowed(action).is_some_and(|states| found.state.is_some_and(|state| states.contains(&state))));
+            let fits = |found: &&Match| {
+                let state = found.state.unwrap_or(MatchState::WouldFavorite);
+                // not your picture: its message can go even when the post was in your favorites before
+                let wrong = action == "skip" && found.wrong == Some(true) && state == MatchState::Already;
+                wrong || allowed(action).is_some_and(|states| states.contains(&state))
+            };
+            let found = match_in(board.rows.get(message), post, site).filter(fits);
             let Some(found) = found else {
                 return Err(bad("That choice doesn't fit this match any more. Reload the page."));
             };
-            found.site.as_deref() == Some("furaffinity")
+            (found.site.as_deref() == Some("furaffinity"), found.state)
         };
         if action == "done" && !on_fa {
             return Err(bad("Only Fur Affinity posts can be marked done by hand."));
         }
         let window = if on_fa { Some(self.fa_choice.try_lock().map_err(|_| Refusal::Conflict("Finish or close the current Fur Affinity window first.".into()))?) } else { None };
-        let state = self.state_after(action, post, on_fa).await?;
+        let state = if action == "undo" && was != Some(MatchState::Favorited) {
+            MatchState::WouldFavorite // nothing was favorited: only the card changes
+        } else {
+            match self.state_after(action, post, on_fa).await? {
+                MatchState::Undone => MatchState::WouldFavorite,
+                state => state,
+            }
+        };
         drop(window);
         let site = on_fa.then_some("furaffinity");
         let copies = self.board().copies(*message, post, site);

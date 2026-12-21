@@ -502,12 +502,13 @@ impl Live {
             format!("{count} {}", if count == 1 { "message" } else { "messages" })
         };
         let work = async {
-            for message in &messages {
-                self.clear_done(&[*message]).await;
-                counter.add_done(1);
+            for together in messages.chunks(BATCH) {
+                // on its own, so a stop halfway still writes down what Telegram has already deleted
+                let (live, together) = (Arc::clone(self), together.to_vec());
+                let count = together.len() as i64;
+                tokio::spawn(async move { live.clear_done(&together).await }).await?;
+                counter.add_done(count);
             }
-            // asked for by the button that lists how many go: they go now, together
-            self.delete_due(true).await;
             Ok::<(), anyhow::Error>(())
         };
         match until_stopped(cancel, work).await {

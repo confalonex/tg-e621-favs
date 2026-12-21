@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { copies, fetchTabRows, findRows, mergeRows, messageOf, searchNumber, type Kind, type Outcome, type Row,
          type Sort } from "./api";
 import { usePaging } from "./usePaging";
@@ -75,6 +75,25 @@ function useMissing(key: string | null, filter: Filter, setRows: Dispatch<SetSta
   };
 }
 
+/** Keeps the card open in the large view in its place on the wall, though a choice moved it to another tab, so the
+ * view doesn't close under your hands. It leaves when the large view closes. */
+function useHeld(rows: Row[], shown: Row[]) {
+  const [held, setHeld] = useState<{ message: number; at: number } | null>(null);
+  const latest = useRef(shown);
+  useLayoutEffect(() => {
+    latest.current = shown;
+  }, [shown]);
+  const onHold = useCallback((message: number, open: boolean) => {
+    if (open) setHeld({ message, at: latest.current.findIndex((row) => row.message === message) });
+    else setHeld((current) => (current?.message === message ? null : current));
+  }, []);
+  const visible = useMemo(() => {
+    const row = held && !shown.some((other) => other.message === held.message) && rows.find((other) => other.message === held.message);
+    return row ? [...shown.slice(0, held.at), row, ...shown.slice(held.at)] : shown;
+  }, [rows, shown, held]);
+  return { held: held !== null, onHold, visible };
+}
+
 /** Which cards the wall shows: the tab, order and type chosen, or a search by number, a page at a time. A search
  * also asks the program for cards too old to have come with the page, and adds them to `rows`, and so does a view
  * that needs them, such as Favorited or All of one type. */
@@ -91,10 +110,11 @@ export function useView(rows: Row[], setRows: Dispatch<SetStateAction<Row[]>>, s
                                            setError);
   const copiesOf = useMemo(() => copies(rows), [rows]);
   const faPick = picking && filter === "would_favorite" && !searched;
-  const visible = useMemo(
+  const shown = useMemo(
     () => visibleRows(rows, { filter, sort, kind, searched, faPick }, copiesOf),
     [rows, filter, searched, sort, kind, copiesOf, faPick],
   );
+  const { held, onHold, visible } = useHeld(rows, shown);
   // Favorited has its latest at the top, so it opens on its first page, and so does a chosen order.
   const paging = usePaging(visible, !loading);
   const { reset } = paging;
@@ -152,5 +172,5 @@ export function useView(rows: Row[], setRows: Dispatch<SetStateAction<Row[]>>, s
     onFind,
   };
 
-  return { filter, sort, kind, query, searched, faPick, copiesOf, visible, paging, loading, complete, ...handlers };
+  return { filter, sort, kind, query, searched, faPick, copiesOf, visible, paging, loading, complete, held, onHold, ...handlers };
 }

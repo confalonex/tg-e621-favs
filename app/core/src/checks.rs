@@ -31,7 +31,8 @@ pub type Delete = Arc<dyn Fn(i64) -> BoxFuture<'static, Result<()>> + Send + Syn
 /// The posts you turned down and the matches you judged, which a check reads while it runs and the board changes.
 #[derive(Debug, Default)]
 pub struct Choices {
-    /// (site, post) → Skipped or Undone, so another message finding the post doesn't favorite it.
+    /// (site, post) → Skipped or Undone, or WouldFavorite for a choice you took back, so another message finding the
+    /// post doesn't favorite it.
     pub refused: Mutex<HashMap<PostKey, MatchState>>,
     /// (message, site, post) → true for a match you said isn't your picture, false for one you said is.
     pub wrong: Mutex<HashMap<WrongKey, bool>>,
@@ -221,8 +222,11 @@ impl Decider {
         let key = (item.site.clone(), item.post.clone());
         let refused = lock(&self.choices.refused).get(&key).copied();
         let on_fa = item.site.as_deref() == Some("furaffinity");
-        if let Some(state) = refused {
+        if let Some(state) = refused.filter(|state| on_fa || *state != MatchState::WouldFavorite) {
             item.state = Some(state);
+        } else if refused.is_some() {
+            // you took back your choice: it waits for you, unless you favorited the post on e621 since
+            item.state = Some(self.already_or_waiting(&item.post).await?);
         } else if item.wrong == Some(true) {
             // not your picture: only whether the post is in your favorites already
             let state = if on_fa { MatchState::WouldFavorite } else { self.already_or_waiting(&item.post).await? };

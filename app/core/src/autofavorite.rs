@@ -63,7 +63,7 @@ impl AutoFavorite {
         let board = self.live.board();
         let (mut on_e621, mut on_fa) = (vec![], vec![]);
         for (message, row) in board.rows.iter().filter(|(_, row)| row.kept != Some(true)) {
-            for found in row.matches.iter().filter(|found| self.allowed(&rule, found, row)) {
+            for found in row.matches.iter().filter(|found| self.allowed(&rule, found, row) && !board.taken_back(&found.post, found.site.as_deref())) {
                 let list = if found.site.as_deref() == FA { &mut on_fa } else { &mut on_e621 };
                 list.push((*message, found.post.clone()));
             }
@@ -102,7 +102,11 @@ impl AutoFavorite {
         self.live.remember_previews(&asked, &posts);
         for (message, post) in batch {
             // not chosen on the page while this ran
-            if self.live.board().match_state(*message, post, None) == Some(MatchState::WouldFavorite) {
+            let waits = {
+                let board = self.live.board();
+                board.match_state(*message, post, None) == Some(MatchState::WouldFavorite) && !board.taken_back(post, None)
+            };
+            if waits {
                 self.e621_match(*message, post, posts.get_mut(post)).await?;
             }
         }
@@ -166,7 +170,7 @@ impl AutoFavorite {
     fn fa_waits(&self, message: i64, post: &str) -> bool {
         let rule = self.live.auto_rule();
         let board = self.live.board();
-        board.rows.get(&message).is_some_and(|row| row.matches.iter().any(|found| found.post == post && found.site.as_deref() == FA && rule.waits(found, &row.matches)))
+        !board.taken_back(post, FA) && board.rows.get(&message).is_some_and(|row| row.matches.iter().any(|found| found.post == post && found.site.as_deref() == FA && rule.waits(found, &row.matches)))
     }
 
     async fn fa_state(&self, account: &furaffinity::Account, post: &str, decided: &mut HashMap<String, MatchState>) -> Result<MatchState> {

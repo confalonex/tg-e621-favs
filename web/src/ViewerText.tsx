@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { fetchText, messageOf, showInTelegram, type MessageText } from "./api";
 
-export function ShowInTelegram({ message }: { message: number }) {
+export function ShowInTelegram({ message, children }: { message: number; children?: ReactNode }) {
   const [shown, setShown] = useState<string | null>(null);
   const show = () => {
     setShown("Sending…");
@@ -13,6 +13,7 @@ export function ShowInTelegram({ message }: { message: number }) {
   return (
     <p className="viewer-telegram">
       <button onClick={show}>Show in Telegram</button>
+      {children}
       {shown && <span role="status">{shown}</span>}
     </p>
   );
