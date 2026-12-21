@@ -137,6 +137,7 @@ describe("duplicates", () => {
     expect(copyOf(forwarded, forwardedAgain, 4).note).toBe("same file"); // both copies of the same file
     expect(copyOf(forwarded, screenshot, 3).note).toBe("looks alike");
     expect(copyOf(first, row(5, 5), 5).note).toBeNull(); // another picture that found the same post
+    expect(copyOf({ ...first, file: "photo:a" }, { ...row(5, 5), file: "photo:a" }, 5).note).toBe("same file"); // not linked, yet one file
     expect(copyOf(first, undefined, 6).note).toBeNull(); // not loaded on the page
     expect(copyOf(first, { ...forwarded, deleted: true }, 2)).toEqual({ message: 2, note: "same file", deleted: true });
   });

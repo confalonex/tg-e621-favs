@@ -369,8 +369,8 @@ export function Compare({ mine, message, original, same, checked = false, moving
   );
 }
 
-/** Every message of a card side by side, the card's own first, each with a button that takes it out of the card when
- * it isn't the same picture. A copy already deleted from Telegram has none. */
+/** Every message of a card side by side, the card's own first. One that may be another picture has Wrong match for
+ * this one, which takes it out of the card; the very same file can't be another picture, so it has none. */
 export function Copies({ mine, copies, onTakeOut, onClose }: {
   /** The card's own picture, as its sheet shows it. */
   mine?: string;
@@ -381,6 +381,9 @@ export function Copies({ mine, copies, onTakeOut, onClose }: {
   const dialog = useRef<HTMLDialogElement>(null);
   useModalZoom(dialog);
   const close = () => dialog.current?.close();
+  const others = copies.slice(1).filter((copy) => copy.note !== "same file");
+  // the card's own picture can be the odd one out too, unless every copy is the same file
+  const parts = new Set(others.length > 0 ? [copies[0].message, ...others.map((copy) => copy.message)] : []);
   return (
     // As in the viewer: a click on the backdrop closes it, as Escape and the buttons do, and zoom is an extra.
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events
@@ -397,8 +400,12 @@ export function Copies({ mine, copies, onTakeOut, onClose }: {
         ✕
       </button>
       <p className="compare-verdict">
-        <strong>The program found the same picture in these messages.</strong> Add favorites it and deletes them all
-        from Telegram. If one isn't the same picture, take it out: it stays in Telegram, with a card of its own.
+        {parts.size === 0
+          ? <strong>These messages hold the very same file: a choice on the card goes for all of them.</strong>
+          : <>
+              <strong>These messages found the same post, but may be different pictures.</strong> A choice on the card
+              goes for all of them. If the post is wrong for only one, take it out: it gets a card of its own.
+            </>}
       </p>
       <div className="viewer-pics" style={{ gridTemplateColumns: `repeat(${copies.length}, minmax(0, 1fr))` }}>
         {copies.map(({ message, note, deleted }, i) => (
@@ -409,10 +416,10 @@ export function Copies({ mine, copies, onTakeOut, onClose }: {
             <figcaption>
               #{message}{i === 0 ? " · this card" : note ? ` · ${note}` : ""}{deleted ? " · deleted from Telegram" : ""}
             </figcaption>
-            {!deleted && (
-              <CloseThen title="This copy isn't favorited with the others and stays in Telegram, with a card of its own"
+            {parts.has(message) && (
+              <CloseThen title="The post isn't this picture: it leaves the others and goes to Manual review, with a card of its own"
                          close={close} run={() => onTakeOut(message)}>
-                Not the same picture
+                Wrong match for this one
               </CloseThen>
             )}
           </figure>

@@ -279,9 +279,15 @@ describe("Sheet", () => {
     fireEvent.click(button("Copies (3)"));
     const dialog = screen.getByRole("dialog", { name: "The 3 copies of message 1" });
     expect(within(dialog).getAllByRole("img").map((img) => img.getAttribute("src"))).toEqual(["/full/1", "/full/2", "/full/3"]);
-    expect(within(dialog).getAllByRole("button", { name: "Not the same picture" })).toHaveLength(2);  // #3 is gone already
-    fireEvent.click(within(dialog).getAllByRole("button", { name: "Not the same picture" })[1]);
-    expect(onTakeOut).toHaveBeenCalledWith(2, "7", undefined);
+    // #2 is the very same file as the card's picture, so only #1 and #3 can be the odd one out
+    const takeOut = within(dialog).getAllByRole("button", { name: "Wrong match for this one" });
+    expect(takeOut).toHaveLength(2);
+    fireEvent.click(takeOut[1]);
+    expect(onTakeOut).toHaveBeenCalledWith(3, "7", undefined);
+    cleanup();
+    show(row(1, "would_favorite", { matches: [e621("7")] }), { onTakeOut, alsoIn: [{ message: 2, note: "same file" }] });
+    fireEvent.click(button("Copies (2)"));
+    expect(screen.queryByRole("button", { name: "Wrong match for this one" })).toBeNull();  // one file, one picture
     cleanup();
     show(row(1, "would_favorite", { matches: [e621("7")] }), { onTakeOut });
     expect(screen.queryByRole("button", { name: /^Copies/ })).toBeNull();  // a card without copies

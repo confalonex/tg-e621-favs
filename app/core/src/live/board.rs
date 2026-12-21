@@ -585,7 +585,7 @@ impl Board {
 
     /// The messages the page shows as one card with this one, this one included: they hold a match for the same post on
     /// the same site, and you called it the wrong match on all of them or on none. A copy you took out of the card with
-    /// Copies ("Not the same picture") is a card of its own, so a choice on the others leaves it alone. A picture with
+    /// Copies ("Wrong match for this one") is a card of its own, so a choice on the others leaves it alone. A picture with
     /// versions of its drawing about as like it (`close_versions`) goes only with the same Telegram file.
     pub fn copies(&self, message: i64, post: &str, site: Option<&str>) -> Vec<i64> {
         let found_in = |row: &Row| row.matches.iter().find(|found| found.post == post && found.site.as_deref() == site).cloned();

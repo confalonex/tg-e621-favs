@@ -1114,16 +1114,20 @@ button.pics:disabled {
   min-height: 0;
 }
 
-/* Copies: each picture with its own button under it. */
+/* Copies: each picture with its own button under it. The rows are shared, so a picture with no button stays in line
+ * with the others. */
+.viewer-copies .viewer-pics {
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  row-gap: var(--space-2);
+}
 .viewer-copies figure {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  justify-items: center;
   min-height: 0;
 }
 .viewer-copies .pic-frame {
-  flex: 1;
   min-height: 0;
 }
 

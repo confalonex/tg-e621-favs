@@ -349,6 +349,7 @@ const bothSame = (mine: Duplicate, theirs: Duplicate): boolean | null =>
 
 /** Whether `other`'s picture is the same file as `row`'s (true), a look-alike (false), or not tied to it (null). */
 function sameFile(row: Row, other: Row | undefined, message: number): boolean | null {
+  if (row.file && row.file === other?.file) return true;
   const mine = row.duplicate, theirs = other?.duplicate;
   if (theirs?.of === row.message) return theirs.same;
   if (mine?.of === message) return mine.same;
